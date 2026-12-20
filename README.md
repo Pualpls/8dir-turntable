@@ -26,7 +26,7 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
    - Crea un Tag padre por acción (ej. `Walk`) y sub-tags dentro de su rango para cada dirección (`Up`, `Up Right`, `Right`, `Down Right`, `Down`).
 3. **Compara y gira tu personaje:**
    - Abre el script desde `File > Scripts > 8DirTurntable`.
-   - Elige la animación en el selector superior. En **Giro de pose**, selecciona el frame relativo con `<` / `>` o desde la línea de tiempo. Pulsa `Pausa` para detener el giro.
+   - Elige la animación en el selector superior. En **Giro de pose**, selecciona el frame relativo con `<` / `>` (o `←` / `→`) o desde la línea de tiempo. Usa `P<` / `P>` (o `↑` / `↓`) para cambiar de perspectiva en el mismo frame sin detener el Play. Pulsa `Pausa` para detener el giro.
    - Cambia a **Animación paralela** para revisar el movimiento de todas las direcciones. Selecciona `Todas` para reproducir los grupos consecutivamente o activa `Centro fijo` para mantener el registro entre animaciones.
    - Ajusta el zoom con la rueda o con `+` / `−`, y pulsa el valor de zoom para volver al encaje automático.
    - Pulsa **`Exportar GIF`** y elige el archivo de destino y su escala.
@@ -44,7 +44,7 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 👉 **Únete aquí:** https://discord.gg/8zXN2X75T
 
 
-## Actualizaciones (`v1.0.0`)
+## Actualizaciones (`v1.1.0`)
 
 Para enterarte automáticamente cuando salga una nueva versión sin que el script ejecute comandos externos, haz clic en **`Watch` → `Custom` → marca `Releases`** en la parte superior de este repositorio.
 
@@ -79,7 +79,7 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
    - Create a parent Tag for each animation (e.g., `Walk`) and nest directional Tags within its range (`Up`, `Up Right`, `Right`, `Down Right`, `Down`).
 3. **Preview & export:**
    - Run `File > Scripts > 8DirTurntable`.
-   - Pick an animation from the dropdown. In **Giro de pose** (Pose turntable), select a relative frame using the preview arrows or the timeline. Click `Pausa` (Pause) to stop the turntable.
+   - Pick an animation from the dropdown. In **Giro de pose** (Pose turntable), select a relative frame with `<` / `>` (or `←` / `→`) or from the timeline. Use `P<` / `P>` (or `↑` / `↓`) to switch perspective on the same frame without stopping playback. Click `Pausa` (Pause) to stop the turntable.
    - Switch to **Animación paralela** (Parallel animation) to review motion in all directions. Choose `Todas` (All) to play each animation group in sequence, or enable `Centro fijo` (Fixed center) to preserve the registration across animations.
    - Use the mouse wheel or `+` / `−` to zoom, and click the zoom value to restore auto-fit.
    - Click **`Exportar GIF`** (Export GIF), choose an output file and its scale.
@@ -90,7 +90,7 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Hierarchical tag tree navigator with inline expand, drill-down and quick frame jump for Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Pyxel Edit-style cropped tag-grid editor, interactive visual X/Y cropper with zoom, drawing/selection tools & real-time playback for Aseprite 1.3+.
 
-## Updates (`v1.0.0`)
+## Updates (`v1.1.0`)
 
 To get notified automatically when a new version is released without the script running external commands, click **`Watch` → `Custom` → check `Releases`** at the top of this repository.
 

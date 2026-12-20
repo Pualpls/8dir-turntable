@@ -1213,6 +1213,14 @@ function F.step(delta)
   F.repaint()
 end
 
+function F.stepPerspective(delta)
+  if state.mode ~= MODE_POSE or #state.rotationScenes == 0 then return end
+  -- Conserva el estado de Play/Pausa al cambiar de perspectiva
+  state.rotationIndex = (state.rotationIndex - 1 + delta) % #state.rotationScenes + 1
+  state.elapsed, state.clock = 0, os.clock()
+  F.repaint()
+end
+
 function F.togglePlay()
   if state.mode == MODE_POSE then
     if #state.rotationScenes == 0 then return end
@@ -1427,13 +1435,16 @@ function F.drawToolbar(gc,width)
     (state.mode == MODE_PARALLEL and state.playing)
   F.drawButton(gc,"play",playing and "Pausa" or "Play",Rectangle(x,4,53,18),playing)
   x=x+56
-  F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+30
+  F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+28
   local navigation
   if state.mode == MODE_POSE then
-    navigation=string.format("Frame %d / %d",state.pose,state.maxPose)
+    F.drawButton(gc,"prevPersp","P<",Rectangle(x,4,24,18)); x=x+26
+    F.drawButton(gc,"nextPersp","P>",Rectangle(x,4,24,18)); x=x+28
+    navigation=string.format("F%d/%d",state.pose,state.maxPose)
     local current = state.rotationScenes[state.rotationIndex]
     if current then navigation=navigation.." | "..current.perspective.name end
   else
+    x=x+2
     local scene=state.scenes[state.scene]
     navigation=scene and string.format("%d ms",scene.time) or ""
   end
@@ -1501,6 +1512,8 @@ end
 function F.onMouseDown(ev)
   if contains(ev.x,ev.y,state.zones.previous) then F.step(-1)
   elseif contains(ev.x,ev.y,state.zones.next) then F.step(1)
+  elseif contains(ev.x,ev.y,state.zones.prevPersp) then F.stepPerspective(-1)
+  elseif contains(ev.x,ev.y,state.zones.nextPersp) then F.stepPerspective(1)
   elseif contains(ev.x,ev.y,state.zones.play) then F.togglePlay()
   elseif contains(ev.x,ev.y,state.zones.zoomOut) then F.zoomStep(-1)
   elseif contains(ev.x,ev.y,state.zones.zoomIn) then F.zoomStep(1)
@@ -1556,6 +1569,8 @@ end
 function F.onKeyDown(ev)
   if ev.code=="ArrowLeft" then F.step(-1)
   elseif ev.code=="ArrowRight" then F.step(1)
+  elseif ev.code=="ArrowUp" and state.mode==MODE_POSE then F.stepPerspective(-1)
+  elseif ev.code=="ArrowDown" and state.mode==MODE_POSE then F.stepPerspective(1)
   elseif ev.code=="Space" then F.togglePlay()
   elseif ev.code=="Equal" or ev.code=="NumpadAdd" then F.zoomStep(1)
   elseif ev.code=="Minus" or ev.code=="NumpadSubtract" then F.zoomStep(-1)
