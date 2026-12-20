@@ -10,10 +10,12 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 
 ### ¿Qué hace?
 - Reconoce automáticamente tus Tags de dirección (`Down`, `Down-Right`, `Right`, `Up-Right`, `Up` y sus equivalentes en español/inglés `S`, `SE`, `E`, `NE`, `N`, `abajo`, `derecha`, `arriba`, etc.).
-- **Espejo automático de 5 a 8 direcciones:** Si solo animas 5 perspectivas (`Down` hasta `Up`), genera automáticamente las 3 perspectivas izquierdas (`Down-Left`, `Left`, `Up-Left`) espejeadas en vivo para ver el giro completo de 360°.
-- **Modo Pose / Turntable:** Gira un mismo cuadro de pose a través de las 8 direcciones para detectar errores de volumen, proporciones o silueta entre ángulos.
-- **Modo Animaciones en paralelo:** Compara todas las perspectivas moviéndose sincronizadas al mismo tiempo.
-- **Exportación directa a GIF** de la vista de giro o comparativa.
+- **Espejo automático de 3 a 4 y de 5 a 8 direcciones:** El control `Completar en espejo` genera las direcciones laterales y diagonales faltantes a partir de sus opuestas y conserva las perspectivas dibujadas.
+- **Giro de pose:** Recorre las perspectivas de un mismo frame relativo, manteniendo las dimensiones y el centro del lienzo original. El índice se selecciona con las flechas de la vista o cambiando de frame en la línea de tiempo. Al desactivar los espejos puedes activar `Ping-pong` para recorrer las direcciones en ambos sentidos.
+- **Animación paralela:** Distribuye los personajes alrededor de un anillo compacto y reproduce cada perspectiva con las duraciones reales de sus frames.
+- **Todas y Centro fijo:** `Todas` recorre los grupos de animación en orden. En la vista paralela mantiene las posiciones de las perspectivas entre grupos, y en el giro conserva el índice de pose seleccionado. `Centro fijo` conserva la alineación original también al cambiar manualmente de animación en paralelo.
+- **Zoom y ventana adaptables:** Al abrir, la ventana aprovecha el alto disponible de Aseprite y ajusta la vista al mayor zoom entero que quepa. La rueda del ratón o `+` / `−` controlan el zoom, arrastrar desplaza la vista ampliada y pulsar el valor de zoom restablece el ajuste automático.
+- **Exportación directa a GIF:** El giro exporta las perspectivas de la pose elegida en el lienzo original; la vista paralela exporta el ciclo de animación. Puedes configurar la escala y usar un fondo de color o transparente.
 
 ### Tutorial paso a paso (Cómo usarlo)
 1. **Instalación:**
@@ -21,11 +23,13 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
    - En Aseprite ve a `File > Scripts > Open Scripts Folder` y guarda el archivo ahí.
    - Ejecuta `File > Scripts > Rescan Scripts Folder`.
 2. **Nombra tus Tags de dirección:**
-   - Agrupa tus animaciones por acción (ej. Tag padre `Walk` con sub-tags `Up`, `Up Right`, `Right`, `Down Right`, `Down`) o usa los nombres de dirección directamente en tus Tags.
+   - Crea un Tag padre por acción (ej. `Walk`) y sub-tags dentro de su rango para cada dirección (`Up`, `Up Right`, `Right`, `Down Right`, `Down`).
 3. **Compara y gira tu personaje:**
    - Abre el script desde `File > Scripts > 8DirTurntable`.
-   - Elige la animación en el selector superior, alterna entre vista de **giro de pose** y **animaciones paralelas**, y verifica que todas las perspectivas coincidan en altura, volumen y ritmo.
-   - Cuando quieras compartir tu progreso o revisarlo fuera de Aseprite, usa la opción integrada para exportar el **GIF**.
+   - Elige la animación en el selector superior. En **Giro de pose**, selecciona el frame relativo con `<` / `>` o desde la línea de tiempo. Pulsa `Pausa` para detener el giro.
+   - Cambia a **Animación paralela** para revisar el movimiento de todas las direcciones. Selecciona `Todas` para reproducir los grupos consecutivamente o activa `Centro fijo` para mantener el registro entre animaciones.
+   - Ajusta el zoom con la rueda o con `+` / `−`, y pulsa el valor de zoom para volver al encaje automático.
+   - Pulsa **`Exportar GIF`** y elige el archivo de destino y su escala.
 
 ## Otros scripts de esta colección (Aseprite 1.3+)
 
@@ -46,6 +50,7 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 
 ## Autor y contacto
 
+- **Portafolio:** [GoblinDl Portfolio](https://pualpls.github.io/goblind/)
 - **X (Twitter):** [@GoblinDl](https://x.com/GoblinDl)
 - **Reportar errores o sugerencias:** Abre un Issue en este repositorio.
 
@@ -58,10 +63,12 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 
 ### Features
 - Automatically detects directional Tags (`Down`, `Down-Right`, `Right`, `Up-Right`, `Up`, plus aliases like `S`, `SE`, `E`, `NE`, `N`, `front`, `abajo`, etc.).
-- **5-to-8 direction auto-mirroring:** Draw only 5 base perspectives (`Down` through `Up`) and preview all 8 directions (`360°` turnaround) with automatic horizontal mirroring for `Down-Left`, `Left`, and `Up-Left`.
-- **Pose / Turntable mode:** Spin a single pose frame index across all 8 angles to spot volume, height, or silhouette inconsistencies immediately.
-- **Parallel animation mode:** Watch all directions animate side-by-side in sync.
-- **Built-in GIF export** for sharing turnarounds and 8-dir previews.
+- **3-to-4 and 5-to-8 direction auto-mirroring:** Use `Completar en espejo` (Complete with mirrors) to generate missing side and diagonal views from their opposites while preserving hand-drawn perspectives.
+- **Pose turntable:** Rotate a single relative frame through the available directions while preserving the original canvas dimensions and center. Select the relative frame with the preview arrows or from the timeline. Disable mirroring to enable `Ping-pong` and rotate back and forth.
+- **Parallel animation:** Arranges all directions around a compact ring and plays each perspective using its original frame durations.
+- **All animations and fixed center:** `Todas` (All) runs through the animation groups in order. The parallel view keeps each perspective in the same location across groups, and the turntable keeps the selected relative pose. `Centro fijo` (Fixed center) also preserves registration when manually switching animations in parallel.
+- **Adaptable zoom and window:** On opening, the window uses the available Aseprite window height and automatically fits the artwork at the largest whole-number zoom that fits. Scroll the mouse wheel or use `+` / `−` to zoom, drag to pan an enlarged view, and click the zoom value to reset to auto-fit.
+- **Built-in GIF export:** The turntable exports the selected pose at the original canvas dimensions; the parallel view exports the animation cycle. Choose an output scale and a solid or transparent background.
 
 ### Quick Tutorial
 1. **Install:**
@@ -69,10 +76,13 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
    - In Aseprite, open `File > Scripts > Open Scripts Folder` and copy the file inside.
    - Run `File > Scripts > Rescan Scripts Folder`.
 2. **Tag your perspectives:**
-   - Nest directional Tags under an animation group Tag (e.g., `Walk` containing `Up`, `Up Right`, `Right`, `Down Right`, `Down`) or use standard directional Tag names directly.
+   - Create a parent Tag for each animation (e.g., `Walk`) and nest directional Tags within its range (`Up`, `Up Right`, `Right`, `Down Right`, `Down`).
 3. **Preview & export:**
    - Run `File > Scripts > 8DirTurntable`.
-   - Pick an animation from the dropdown, switch between **pose turntable** and **parallel views**, and export a turnaround **GIF** whenever you want to share your work.
+   - Pick an animation from the dropdown. In **Giro de pose** (Pose turntable), select a relative frame using the preview arrows or the timeline. Click `Pausa` (Pause) to stop the turntable.
+   - Switch to **Animación paralela** (Parallel animation) to review motion in all directions. Choose `Todas` (All) to play each animation group in sequence, or enable `Centro fijo` (Fixed center) to preserve the registration across animations.
+   - Use the mouse wheel or `+` / `−` to zoom, and click the zoom value to restore auto-fit.
+   - Click **`Exportar GIF`** (Export GIF), choose an output file and its scale.
 
 ## Related Aseprite Scripts
 
@@ -86,6 +96,7 @@ To get notified automatically when a new version is released without the script 
 
 ## Author & Contact
 
+- **Portfolio:** [GoblinDl Portfolio](https://pualpls.github.io/goblind/)
 - **X (Twitter):** [@GoblinDl](https://x.com/GoblinDl)
 - **Bug reports & feature requests:** Please open an Issue in this repository.
 
