@@ -786,6 +786,8 @@ local state = {
   pose=1, maxPose=1, scene=1, scenes={}, elapsed=0, playing=true,
   rotationIndex=1, rotationScenes={}, rotationPlaying=true,
   rotationPingPong=saved.rotationPingPong ~= false,
+  altWheelFrames=saved.altWheelFrames ~= false,
+  speed=math.max(10, math.min(1000, math.floor((tonumber(saved.speed) or 100) + 0.5))),
   clock=os.clock(), dirtyAt=nil, warning=nil, error=nil, hover=nil,
   zones={}, previewRect=nil, stageRect=nil, viewScale=nil, lastFrameNum=nil,
   -- Cada apertura comienza encajando el lienzo; el zoom manual se conserva al alternar modos durante la sesion.
@@ -824,6 +826,8 @@ function F.savePrefs()
   local entry = {
     mode=state.mode, mirror=state.mirror, transparent=state.transparent,
     rotationPingPong=state.rotationPingPong, fixedCenter=state.fixedCenter,
+    altWheelFrames=state.altWheelFrames,
+    speed=state.speed,
     r=state.background.red, g=state.background.green, b=state.background.blue,
   }
   if lastBounds then
@@ -1026,6 +1030,17 @@ function F.activePose()
   return nil
 end
 
+function F.activeRotationIndex(frameNumber)
+  if not frameNumber then return nil end
+  for i, scene in ipairs(state.rotationScenes) do
+    local p = scene.perspective
+    if p and not p.absent and not p.mirrored and frameNumber >= p.from and frameNumber <= p.to then
+      return i
+    end
+  end
+  return nil
+end
+
 function F.stableResources()
   if state.stable and state.stable.mirror == state.mirror then return state.stable end
   local slots, aligned = M.stableSlots(state.groups,state.mirror)
@@ -1082,6 +1097,7 @@ function F.loadGroup(group, preserve)
         state.maxPose=math.max(state.maxPose,perspective.length)
       end
     end
+    local prevScene, prevRot = state.scene, state.rotationIndex
     state.pose=preserve and math.min(state.pose,state.maxPose) or (F.activePose() or 1)
     F.resetPlayback()
     state.rotationScenes=F.makeRotationScenes()
@@ -1093,6 +1109,10 @@ function F.loadGroup(group, preserve)
         state.scenes[#state.scenes+1]=scene
       end
       if warning then state.warning=warning end
+    end
+    if preserve then
+      if #state.scenes > 0 then state.scene = math.max(1, math.min(prevScene, #state.scenes)) end
+      if #state.rotationScenes > 0 then state.rotationIndex = math.max(1, math.min(prevRot, #state.rotationScenes)) end
     end
   end)
   if not ok then
@@ -1124,6 +1144,31 @@ function F.rebuildGroups(preserve)
     chosen = M.findGroup(state.groups, frame and frame.frameNumber, previous)
   end
   F.loadGroup(chosen, preserve and chosen and chosen.key == previous)
+end
+
+function F.refreshSprites()
+  state.dirtyAt = nil
+  if app.activeSprite ~= state.sprite then
+    F.bindSprite(app.activeSprite)
+    return
+  end
+  if not F.spriteAlive(state.sprite) then
+    F.loadGroup(nil, false)
+    return
+  end
+  local prevScene = state.scene
+  local prevRot = state.rotationIndex
+  local prevGroupKey = state.group and state.group.key or nil
+  F.rebuildGroups(true)
+  if state.group and state.group.key == prevGroupKey then
+    if #state.scenes > 0 then
+      state.scene = math.max(1, math.min(prevScene, #state.scenes))
+    end
+    if #state.rotationScenes > 0 then
+      state.rotationIndex = math.max(1, math.min(prevRot, #state.rotationScenes))
+    end
+    F.repaint()
+  end
 end
 
 function F.detachSprite()
@@ -1160,9 +1205,35 @@ function F.siteChanged()
   local number = frame and frame.frameNumber or nil
   if number ~= state.lastFrameNum then
     state.lastFrameNum = number
+    if number and not (state.group and state.group.all) then
+      local detected = M.findGroup(state.groups, number, state.group and state.group.key or nil)
+      if detected and (not state.group or detected.key ~= state.group.key) then
+        F.loadGroup(detected, false)
+        if state.mode == MODE_POSE then
+          local rot = F.activeRotationIndex(number)
+          if rot then
+            state.rotationIndex = rot
+            state.elapsed, state.clock = 0, os.clock()
+            F.repaint()
+          end
+        end
+        return
+      end
+    end
     if state.mode == MODE_POSE then
+      local changed = false
       local pose = F.activePose()
-      if pose then F.setPose(pose); F.repaint() end
+      if pose and pose ~= state.pose then
+        F.setPose(pose)
+        changed = true
+      end
+      local rot = F.activeRotationIndex(number)
+      if rot and rot ~= state.rotationIndex then
+        state.rotationIndex = rot
+        state.elapsed, state.clock = 0, os.clock()
+        changed = true
+      end
+      if changed then F.repaint() end
     end
   end
 end
@@ -1202,15 +1273,77 @@ function F.selectAnimation()
   end
 end
 
+function F.syncCanvasFrame()
+  if not F.spriteAlive(state.sprite) or app.activeSprite ~= state.sprite then return end
+  local frame = app.activeFrame
+  if not frame or frame.sprite ~= state.sprite then return end
+  local number = frame.frameNumber
+  local targetNum
+  if state.mode == MODE_POSE then
+    for _, entry in ipairs(state.playlist) do
+      for _, p in ipairs(entry.perspectives) do
+        if not p.absent and not p.mirrored and number >= p.from and number <= p.to then
+          if state.pose >= 1 and state.pose <= p.length then
+            targetNum = p.from + state.pose - 1
+          end
+          break
+        end
+      end
+      if targetNum then break end
+    end
+  else
+    local scene = state.scenes[state.scene]
+    if scene and scene.indices then
+      local perspectives = scene.perspectives or state.perspectives
+      for i, p in ipairs(perspectives) do
+        if not p.absent and not p.mirrored and number >= p.from and number <= p.to then
+          local ordinal = scene.indices[i]
+          if ordinal and ordinal >= 1 and ordinal <= p.length then
+            targetNum = p.from + ordinal - 1
+          end
+          break
+        end
+      end
+    end
+  end
+  if targetNum and targetNum ~= number and state.sprite.frames[targetNum] then
+    state.lastFrameNum = targetNum
+    pcall(function()
+      app.activeFrame = state.sprite.frames[targetNum]
+      app.refresh()
+    end)
+  end
+end
+
 function F.step(delta)
   if state.mode == MODE_POSE then
-    F.setPose(state.pose + delta)
+    if state.maxPose > 0 then
+      F.setPose((state.pose - 1 + delta) % state.maxPose + 1)
+    end
   elseif #state.scenes > 0 then
     state.playing = false
     state.scene = (state.scene - 1 + delta) % #state.scenes + 1
     state.elapsed, state.clock = 0, os.clock()
   end
+  F.syncCanvasFrame()
   F.repaint()
+end
+
+function F.syncCanvasPerspective()
+  if not F.spriteAlive(state.sprite) or app.activeSprite ~= state.sprite then return end
+  local scene = state.rotationScenes[state.rotationIndex]
+  local p = scene and scene.perspective
+  if not p or p.absent or p.mirrored then return end
+  local ordinal = state.pose
+  if not ordinal or ordinal < 1 or ordinal > p.length then return end
+  local targetNum = p.from + ordinal - 1
+  if state.sprite.frames[targetNum] then
+    state.lastFrameNum = targetNum
+    pcall(function()
+      app.activeFrame = state.sprite.frames[targetNum]
+      app.refresh()
+    end)
+  end
 end
 
 function F.stepPerspective(delta)
@@ -1218,6 +1351,7 @@ function F.stepPerspective(delta)
   -- Conserva el estado de Play/Pausa al cambiar de perspectiva
   state.rotationIndex = (state.rotationIndex - 1 + delta) % #state.rotationScenes + 1
   state.elapsed, state.clock = 0, os.clock()
+  if not state.rotationPlaying then F.syncCanvasPerspective() end
   F.repaint()
 end
 
@@ -1448,8 +1582,10 @@ function F.drawToolbar(gc,width)
     local scene=state.scenes[state.scene]
     navigation=scene and string.format("%d ms",scene.time) or ""
   end
-  local zx=math.max(x+5,width-96)
-  drawText(gc,navigation,x,7,zx-x-4)
+  local rx=math.max(x+5,width-130)
+  local zx=rx+34
+  drawText(gc,navigation,x,7,rx-x-4)
+  F.drawButton(gc,"refresh","Ref",Rectangle(rx,4,30,18))
   F.drawButton(gc,"zoomOut","-",Rectangle(zx,4,22,18))
   F.drawButton(gc,"zoomReset",string.format("%.2gx",state.viewScale or 1),Rectangle(zx+25,4,42,18),state.viewZoom[state.mode]~=nil)
   F.drawButton(gc,"zoomIn","+",Rectangle(zx+70,4,22,18))
@@ -1515,6 +1651,7 @@ function F.onMouseDown(ev)
   elseif contains(ev.x,ev.y,state.zones.prevPersp) then F.stepPerspective(-1)
   elseif contains(ev.x,ev.y,state.zones.nextPersp) then F.stepPerspective(1)
   elseif contains(ev.x,ev.y,state.zones.play) then F.togglePlay()
+  elseif contains(ev.x,ev.y,state.zones.refresh) then F.refreshSprites()
   elseif contains(ev.x,ev.y,state.zones.zoomOut) then F.zoomStep(-1)
   elseif contains(ev.x,ev.y,state.zones.zoomIn) then F.zoomStep(1)
   elseif contains(ev.x,ev.y,state.zones.zoomReset) then F.resetZoom()
@@ -1562,7 +1699,13 @@ end
 function F.onWheel(ev)
   local delta=ev.deltaY or 0
   if delta~=0 and contains(ev.x,ev.y,state.stageRect) then
-    F.zoomStep(delta<0 and 1 or -1,ev.x,ev.y)
+    if state.mode == MODE_POSE and not state.rotationPlaying and ev.ctrlKey then
+      F.stepPerspective(delta>0 and 1 or -1)
+    elseif state.altWheelFrames and ev.altKey then
+      F.step(delta>0 and 1 or -1)
+    else
+      F.zoomStep(delta<0 and 1 or -1,ev.x,ev.y)
+    end
   end
 end
 
@@ -1572,6 +1715,7 @@ function F.onKeyDown(ev)
   elseif ev.code=="ArrowUp" and state.mode==MODE_POSE then F.stepPerspective(-1)
   elseif ev.code=="ArrowDown" and state.mode==MODE_POSE then F.stepPerspective(1)
   elseif ev.code=="Space" then F.togglePlay()
+  elseif ev.code=="F5" or ev.code=="KeyR" then F.refreshSprites()
   elseif ev.code=="Equal" or ev.code=="NumpadAdd" then F.zoomStep(1)
   elseif ev.code=="Minus" or ev.code=="NumpadSubtract" then F.zoomStep(-1)
   else return end
@@ -1584,7 +1728,7 @@ function F.tick()
   local now=os.clock()
   if state.dirtyAt and now>=state.dirtyAt then
     state.dirtyAt=nil
-    F.rebuildGroups(true)
+    F.refreshSprites()
   end
   local dt=now-state.clock
   state.clock=now
@@ -1594,7 +1738,8 @@ function F.tick()
   if not playing or #scenes<2 then return end
   local current = rotating and state.rotationIndex or state.scene
   if dt<0 then dt=0 end
-  state.elapsed=state.elapsed+math.min(dt,0.5)
+  local speedScale = (state.speed or 100) / 100
+  state.elapsed=state.elapsed+math.min(dt,0.5)*speedScale
   local changed=false
   local iterations=0
   while state.elapsed>=scenes[current].duration and iterations<512 do
@@ -1714,7 +1859,38 @@ dlg:check{
 }
 dlg:color{id="background",label="Fondo",color=state.background,onchange=function() state.background=dlg.data.background; F.repaint() end}
 dlg:check{id="transparent",text="Transparente",selected=state.transparent,onclick=function() state.transparent=dlg.data.transparent; F.repaint() end}
+dlg:check{
+  id="altWheelFrames",text="Alt+rueda: frames",selected=state.altWheelFrames,
+  onclick=function() state.altWheelFrames=dlg.data.altWheelFrames; boundsDirty=2 end,
+}
 dlg:button{id="export",text="Exportar GIF",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportGif}
+dlg:newrow()
+dlg:slider{
+  id="speedSlider", label="Velocidad %", min=60, max=200,
+  value=math.max(60, math.min(200, state.speed)),
+  onchange=function()
+    if updating then return end
+    local v = tonumber(dlg.data.speedSlider) or 100
+    state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
+    updating = true
+    dlg:modify{id="speedInput", text=tostring(state.speed)}
+    updating = false
+    boundsDirty = 2
+  end,
+}
+dlg:number{
+  id="speedInput", text=tostring(state.speed), decimals=0,
+  onchange=function()
+    if updating then return end
+    local v = tonumber(dlg.data.speedInput)
+    if not v or v <= 0 then return end
+    state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
+    updating = true
+    dlg:modify{id="speedSlider", value=math.max(60, math.min(200, state.speed))}
+    updating = false
+    boundsDirty = 2
+  end,
+}
 dlg:newrow()
 dlg:canvas{
   id="preview",width=math.max(310,lastBounds.width-16),
