@@ -44,9 +44,9 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 👉 **Únete aquí:** https://discord.gg/8zXN2X75T
 
 
-## Actualizaciones (`v1.2.1`)
+## Actualizaciones (`v1.3.0`)
 
-Novedades: botón `Ref` (o `F5`/`R`) para refrescar capas y frames; velocidad ajustable (barra 20–200% y campo numérico); `Alt` + rueda cambia de frame; `Ctrl` + rueda (en pausa) cambia de perspectiva; navegación circular de frames; indicador `F#/#` en modo paralelo; sincronización bidireccional con el lienzo y detección automática del tag; la perspectiva ya no se reinicia al editar.
+Novedades: nuevo botón `Exportar Spritesheet` (PNG con fondo transparente, 1 fila por perspectiva y casilla opcional `Completar en espejo`); ubicación por defecto en el Escritorio tanto para GIF como para Spritesheet; muestra del color de la etiqueta junto al selector de animación; barra de velocidad ampliada de 20% a 400%.
 
 
 Para enterarte automáticamente cuando salga una nueva versión sin que el script ejecute comandos externos, haz clic en **`Watch` → `Custom` → marca `Releases`** en la parte superior de este repositorio.
@@ -93,9 +93,9 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Hierarchical tag tree navigator with inline expand, drill-down and quick frame jump for Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Pyxel Edit-style cropped tag-grid editor, interactive visual X/Y cropper with zoom, drawing/selection tools & real-time playback for Aseprite 1.3+.
 
-## Updates (`v1.2.1`)
+## Updates (`v1.3.0`)
 
-What's new: `Ref` button (or `F5`/`R`) to refresh layers and frames; adjustable speed (20–200% slider plus numeric field); `Alt` + wheel steps frames; `Ctrl` + wheel (paused) steps perspectives; wrapping frame navigation; `F#/#` frame indicator in parallel mode; two-way sync with the canvas and automatic tag detection; the perspective no longer resets when you edit.
+What's new: new `Exportar Spritesheet` button (transparent PNG, 1 row per perspective, optional `Completar en espejo` checkbox); default Desktop export folder for both GIF and Spritesheet; tag color swatch next to the animation selector; speed slider expanded to 20–400%.
 
 
 To get notified automatically when a new version is released without the script running external commands, click **`Watch` → `Custom` → check `Releases`** at the top of this repository.

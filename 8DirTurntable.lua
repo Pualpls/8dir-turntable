@@ -78,14 +78,16 @@ local function buildTagTree(spr)
   local nodes = {}
   if not spr then return nodes end
   for index, tag in ipairs(spr.tags or {}) do
-    local ok, first, last, name, aniDir = pcall(function()
-      return tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.name, tag.aniDir
+    local ok, first, last, name, aniDir, color = pcall(function()
+      local c = tag.color
+      local copyColor = c and Color{r=c.red, g=c.green, b=c.blue, a=255} or nil
+      return tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.name, tag.aniDir, copyColor
     end)
     if ok and type(first) == "number" and type(last) == "number" and first > 0 and last >= first then
       nodes[#nodes + 1] = {
         name = type(name) == "string" and name ~= "" and name or "Tag",
         from = first, to = last, length = last-first+1,
-        index = index, children = {}, aniDir = aniDir,
+        index = index, children = {}, aniDir = aniDir, color = color,
       }
     end
   end
@@ -173,7 +175,7 @@ function M.buildGroups(spr)
         end
         groups[#groups + 1] = {
           key = label, label = label, name = node.name,
-          from = node.from, to = node.to,
+          from = node.from, to = node.to, color = node.color,
           perspectives = perspectives,
         }
       end
@@ -1009,6 +1011,7 @@ function F.updateWidgets()
   local options = F.animationOptions()
   dlg:modify{id="animation", options=options, option=state.group and state.group.label or NO_GROUP}
   dlg:modify{id="export", enabled=state.model ~= nil and #state.scenes > 0}
+  dlg:modify{id="exportSheet", enabled=state.model ~= nil and #state.scenes > 0}
   dlg:modify{id="pingpong", visible=state.mode == MODE_POSE, enabled=state.mode == MODE_POSE and not state.mirror}
   local all = state.group and state.group.all
   dlg:modify{id="fixedCenter", visible=state.mode == MODE_PARALLEL,
@@ -1764,6 +1767,32 @@ function F.tick()
   if changed then F.repaint() end
 end
 
+function F.defaultExportFolder()
+  local candidates = {}
+  local userProfile = os.getenv("USERPROFILE")
+  local oneDrive = os.getenv("OneDrive") or os.getenv("OneDriveConsumer")
+  local home = os.getenv("HOME")
+  if userProfile and userProfile ~= "" then
+    candidates[#candidates+1] = app.fs.joinPath(userProfile, "Desktop")
+    candidates[#candidates+1] = app.fs.joinPath(userProfile, "Escritorio")
+  end
+  if oneDrive and oneDrive ~= "" then
+    candidates[#candidates+1] = app.fs.joinPath(oneDrive, "Desktop")
+    candidates[#candidates+1] = app.fs.joinPath(oneDrive, "Escritorio")
+  end
+  if home and home ~= "" then
+    candidates[#candidates+1] = app.fs.joinPath(home, "Desktop")
+    candidates[#candidates+1] = app.fs.joinPath(home, "Escritorio")
+  end
+  for _, dir in ipairs(candidates) do
+    local ok, exists = pcall(app.fs.isDirectory, dir)
+    if ok and exists then return dir end
+  end
+  local folder = ""
+  pcall(function() folder = app.fs.filePath(state.sprite.filename) or "" end)
+  return folder
+end
+
 function F.exportGif()
   local rotating = state.mode==MODE_POSE
   local scenes = rotating and state.rotationScenes or state.scenes
@@ -1772,7 +1801,7 @@ function F.exportGif()
   local name=(state.group.name or "Animacion"):gsub('[<>:"/\\|?*]','_')..suffix
   local filename=name
   pcall(function()
-    local folder=app.fs.filePath(state.sprite.filename)
+    local folder=F.defaultExportFolder()
     if folder and folder~="" then filename=app.fs.joinPath(folder,name) end
   end)
   local picker=Dialog{title="Exportar comparacion GIF"}
@@ -1810,6 +1839,110 @@ function F.exportGif()
   F.repaint()
 end
 
+function F.exportSpritesheet()
+  if not state.group or not F.spriteAlive(state.sprite) then return end
+  local name=(state.group.name or "Animacion"):gsub('[<>:"/\\|?*]','_').."_spritesheet.png"
+  local filename=name
+  pcall(function()
+    local folder=F.defaultExportFolder()
+    if folder and folder~="" then filename=app.fs.joinPath(folder,name) end
+  end)
+  local picker=Dialog{title="Exportar Spritesheet"}
+  picker:file{id="filename",label="Guardar PNG",filename=filename,save=true,filetypes={"png"}}
+  picker:combobox{id="scale",label="Escala",options={"1x","2x","3x","4x","6x","8x"},option="1x"}
+  picker:check{id="mirror",label="Perspectivas",text="Completar en espejo",selected=false}
+  picker:label{text="Fondo transparente. Cada perspectiva se exporta en una fila."}
+  picker:button{id="save",text="Guardar PNG"}
+  picker:button{id="cancel",text="Cancelar"}
+  picker:show{wait=true}
+  local data=picker.data
+  if not data.save or not data.filename or data.filename=="" then return end
+  local output=data.filename
+  if output:lower():sub(-4)~=".png" then output=output..".png" end
+  if app.fs.isFile(output) and app.alert{title="Reemplazar PNG", text="Ya existe el archivo seleccionado.",buttons={"Reemplazar","Cancelar"}}~=1 then return end
+  local scale=tonumber((data.scale or "1x"):match("%d+")) or 1
+  local useMirror=data.mirror == true
+
+  exporting=true
+  local ok, err = pcall(function()
+    local selectedGroups = state.group.all and state.groups or {state.group}
+    local rows = {}
+    local maxCols = 0
+    for _, grp in ipairs(selectedGroups) do
+      local list = {}
+      if useMirror then
+        -- Conserva las perspectivas dibujadas en su orden y agrega las espejeadas faltantes.
+        local counts = {}
+        for _, p in ipairs(grp.perspectives or {}) do
+          local copy = {}
+          for k, v in pairs(p) do copy[k] = v end
+          copy.mirrored = false
+          list[#list+1] = copy
+          if copy.direction and directionOrder[copy.direction] then
+            counts[copy.direction] = (counts[copy.direction] or 0) + 1
+          end
+        end
+        local origCount = #list
+        for i = 1, origCount do
+          local src = list[i]
+          local target = oppositeHorizontal[src.direction]
+          if target and counts[src.direction] == 1 and not counts[target] then
+            list[#list+1] = {
+              name=directionNames[target], from=src.from, to=src.to,
+              length=src.length, direction=target, mirrored=true,
+              sourceName=src.name, aniDir=src.aniDir,
+            }
+            counts[target] = 1
+          end
+        end
+      else
+        for _, p in ipairs(grp.perspectives or {}) do
+          local copy = {}
+          for k, v in pairs(p) do copy[k] = v end
+          copy.mirrored = false
+          list[#list+1] = copy
+        end
+      end
+      for _, p in ipairs(list) do
+        if not p.absent and p.length and p.length > 0 then
+          rows[#rows+1] = p
+          if p.length > maxCols then maxCols = p.length end
+        end
+      end
+    end
+    if #rows == 0 or maxCols == 0 then
+      error("No hay frames disponibles para exportar.")
+    end
+    local model = Render.new(state.sprite, rows)
+    local cw, ch = state.sprite.width, state.sprite.height
+    local sheet = Image(cw * maxCols, ch * #rows, ColorMode.RGB)
+    sheet:clear(0)
+    for rowIdx, p in ipairs(rows) do
+      local oy = (rowIdx - 1) * ch
+      for ordinal = 1, p.length do
+        local pose = model:get(p, ordinal)
+        if pose then
+          local ox = (ordinal - 1) * cw
+          sheet:drawImage(pose, Point(ox + model.x, oy + model.y), 255, BlendMode.NORMAL)
+        end
+      end
+    end
+    if scale ~= 1 then
+      sheet:resize{width=sheet.width * scale, height=sheet.height * scale, method="nearest"}
+    end
+    sheet:saveAs(output)
+  end)
+  exporting=false
+  state.clock=os.clock()
+  if not ok then
+    app.alert{title="No se pudo exportar",text=tostring(err)}
+  else
+    app.alert{title="Spritesheet exportado",text=output}
+  end
+  F.siteChanged()
+  F.repaint()
+end
+
 function F.finish(capture)
   if closing then return end
   if capture then F.captureBounds() end
@@ -1840,7 +1973,29 @@ dlg=Dialog{
     dlg=nil
   end,
 }
-dlg:combobox{id="animation",label="Animacion",options=options,option=state.group and state.group.label or NO_GROUP,onchange=F.selectAnimation}
+dlg:combobox{id="animation",label="Animacion",options=options,option=state.group and state.group.label or NO_GROUP,hexpand=true,onchange=F.selectAnimation}
+dlg:canvas{
+  id="animColor",width=18,height=16,hexpand=false,vexpand=false,
+  onpaint=function(ev)
+    local gc=ev.context
+    local w,h=gc.width,gc.height
+    if state.group and state.group.all and #state.groups > 0 then
+      local n=math.min(#state.groups,4)
+      local sw=math.max(1,math.floor((w-2)/n))
+      for i=1,n do
+        gc.color=state.groups[i].color or PAL.button
+        local x=1+(i-1)*sw
+        local rw=(i==n) and (w-1-x) or sw
+        gc:fillRect(Rectangle(x,1,rw,h-2))
+      end
+    else
+      gc.color=(state.group and state.group.color) or PAL.surface
+      gc:fillRect(Rectangle(1,1,w-2,h-2))
+    end
+    gc.color=PAL.line
+    gc:strokeRect(Rectangle(0,0,w,h))
+  end,
+}
 dlg:combobox{
   id="mode",label="Modo",options={MODE_POSE,MODE_PARALLEL},option=state.mode,
   onchange=function() F.switchMode(dlg.data.mode) end,
@@ -1876,10 +2031,11 @@ dlg:check{
   onclick=function() state.altWheelFrames=dlg.data.altWheelFrames; boundsDirty=2 end,
 }
 dlg:button{id="export",text="Exportar GIF",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportGif}
+dlg:button{id="exportSheet",text="Exportar Spritesheet",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportSpritesheet}
 dlg:newrow()
 dlg:slider{
-  id="speedSlider", label="Velocidad %", min=20, max=200,
-  value=math.max(20, math.min(200, state.speed)),
+  id="speedSlider", label="Velocidad %", min=20, max=400,
+  value=math.max(20, math.min(400, state.speed)),
   onchange=function()
     if updating then return end
     local v = tonumber(dlg.data.speedSlider) or 100
@@ -1898,7 +2054,7 @@ dlg:number{
     if not v or v <= 0 then return end
     state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
     updating = true
-    dlg:modify{id="speedSlider", value=math.max(20, math.min(200, state.speed))}
+    dlg:modify{id="speedSlider", value=math.max(20, math.min(400, state.speed))}
     updating = false
     boundsDirty = 2
   end,
