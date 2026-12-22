@@ -1580,7 +1580,19 @@ function F.drawToolbar(gc,width)
   else
     x=x+2
     local scene=state.scenes[state.scene]
-    navigation=scene and string.format("%d ms",scene.time) or ""
+    navigation=""
+    if scene and scene.indices then
+      local perspectives=scene.perspectives or state.perspectives
+      local ordinal,total
+      for i,p in ipairs(perspectives) do
+        local o=scene.indices[i]
+        if not p.absent and o then
+          if not ordinal then ordinal,total=o,p.length
+          else total=math.max(total,p.length) end
+        end
+      end
+      if ordinal then navigation=string.format("F%d/%d",ordinal,total) end
+    end
   end
   local rx=math.max(x+5,width-130)
   local zx=rx+34
@@ -1866,8 +1878,8 @@ dlg:check{
 dlg:button{id="export",text="Exportar GIF",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportGif}
 dlg:newrow()
 dlg:slider{
-  id="speedSlider", label="Velocidad %", min=60, max=200,
-  value=math.max(60, math.min(200, state.speed)),
+  id="speedSlider", label="Velocidad %", min=20, max=200,
+  value=math.max(20, math.min(200, state.speed)),
   onchange=function()
     if updating then return end
     local v = tonumber(dlg.data.speedSlider) or 100
@@ -1886,7 +1898,7 @@ dlg:number{
     if not v or v <= 0 then return end
     state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
     updating = true
-    dlg:modify{id="speedSlider", value=math.max(60, math.min(200, state.speed))}
+    dlg:modify{id="speedSlider", value=math.max(20, math.min(200, state.speed))}
     updating = false
     boundsDirty = 2
   end,
