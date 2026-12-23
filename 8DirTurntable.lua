@@ -2662,6 +2662,22 @@ function F.jumpToParallelPerspective(idx)
   end
 end
 
+function F.jumpToPoseScene()
+  if state.mode ~= MODE_POSE or not F.spriteAlive(state.sprite) or app.activeSprite ~= state.sprite then return end
+  local scene = state.rotationScenes[state.rotationIndex]
+  local p = scene and scene.perspective
+  local ordinal = scene and scene.ordinal
+  if not p or p.absent or not ordinal or ordinal < 1 or ordinal > p.length then return end
+  local targetNum = p.from + ordinal - 1
+  if state.sprite.frames[targetNum] then
+    state.lastFrameNum = targetNum
+    pcall(function()
+      app.activeFrame = state.sprite.frames[targetNum]
+      app.refresh()
+    end)
+  end
+end
+
 function F.onMouseDown(ev)
   state.clickCandidate = nil
   if contains(ev.x,ev.y,state.zones.mode) then F.switchMode(state.mode == MODE_POSE and MODE_PARALLEL or MODE_POSE)
@@ -2679,6 +2695,8 @@ function F.onMouseDown(ev)
     if state.mode == MODE_PARALLEL then
       local hit = F.hitTestParallel(ev.x, ev.y)
       if hit then state.clickCandidate = {x=ev.x, y=ev.y, idx=hit} end
+    elseif state.mode == MODE_POSE and contains(ev.x, ev.y, state.previewRect) then
+      state.clickCandidate = {x=ev.x, y=ev.y, pose=true}
     end
     if state.previewRect and
         (state.previewRect.width>state.stageRect.width or state.previewRect.height>state.stageRect.height) then
@@ -2707,11 +2725,15 @@ function F.onMouseUp(ev)
   local cand = state.clickCandidate
   state.clickCandidate = nil
   state.zoomDrag = nil
-  if cand and cand.idx then
+  if cand then
     local dx = math.abs((ev and ev.x or cand.x) - cand.x)
     local dy = math.abs((ev and ev.y or cand.y) - cand.y)
     if dx <= 3 and dy <= 3 then
-      F.jumpToParallelPerspective(cand.idx)
+      if cand.idx then
+        F.jumpToParallelPerspective(cand.idx)
+      elseif cand.pose then
+        F.jumpToPoseScene()
+      end
     end
   end
 end
