@@ -78,16 +78,18 @@ local function buildTagTree(spr)
   local nodes = {}
   if not spr then return nodes end
   for index, tag in ipairs(spr.tags or {}) do
-    local ok, first, last, name, aniDir, color = pcall(function()
+    local ok, first, last, name, aniDir, color, repeats = pcall(function()
       local c = tag.color
       local copyColor = c and Color{r=c.red, g=c.green, b=c.blue, a=255} or nil
-      return tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.name, tag.aniDir, copyColor
+      local rep = 0
+      pcall(function() rep = tonumber(tag.repeats) or 0 end)
+      return tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.name, tag.aniDir, copyColor, rep
     end)
     if ok and type(first) == "number" and type(last) == "number" and first > 0 and last >= first then
       nodes[#nodes + 1] = {
         name = type(name) == "string" and name ~= "" and name or "Tag",
         from = first, to = last, length = last-first+1,
-        index = index, children = {}, aniDir = aniDir, color = color,
+        index = index, children = {}, aniDir = aniDir, color = color, repeats = repeats or 0,
       }
     end
   end
@@ -175,7 +177,7 @@ function M.buildGroups(spr)
         end
         groups[#groups + 1] = {
           key = label, label = label, name = node.name,
-          from = node.from, to = node.to, color = node.color,
+          from = node.from, to = node.to, color = node.color, repeats = node.repeats or 0,
           perspectives = perspectives,
         }
       end
@@ -471,15 +473,30 @@ function Render.directionBounds(model,perspectives)
   return bounds
 end
 
-local function ringMargin(width,height,positions,model,centerX,centerY,artBounds)
-  local margin=math.max(2,math.ceil(math.min(model.width,model.height)*0.08))
-  for _,position in ipairs(positions) do
-    position.x=position.x+margin
-    position.y=position.y+margin
+local function ringMargin(width,height,positions,model,centerX,centerY,artBounds,reflection,refH,crop)
+  local baseDim = refH or math.min(model.width,model.height)
+  local margin=math.max(2,math.min(6,math.ceil(baseDim*0.06)))
+  local extraSides,extraTop,extraBottom=0,0,0
+  if reflection then
+    extraBottom=math.max(6,math.min(20,math.floor((refH or model.height)*0.30+0.5)))
+    extraTop=math.max(2,math.min(10,math.floor(extraBottom*0.45+0.5)))
+    extraSides=math.max(2,math.min(12,math.floor(extraBottom*0.60+0.5)))
   end
+  local cl = crop and crop.l or 0
+  local cr = crop and crop.r or 0
+  local ct = crop and crop.t or 0
+  local cb = crop and crop.b or 0
+  local ox=margin+extraSides+cl
+  local oy=margin+extraTop+ct
+  for _,position in ipairs(positions) do
+    position.x=position.x+ox
+    position.y=position.y+oy
+  end
+  local finalW = math.max(8, width + 2*(margin+extraSides) + cl + cr)
+  local finalH = math.max(8, height + 2*margin + extraTop + extraBottom + ct + cb)
   return {
-    width=width+2*margin,height=height+2*margin,positions=positions,
-    centerX=(centerX or width/2)+margin,centerY=(centerY or height/2)+margin,
+    width=finalW,height=finalH,positions=positions,
+    centerX=(centerX or width/2)+ox,centerY=(centerY or height/2)+oy,
     artBounds=artBounds,
   }
 end
@@ -544,10 +561,12 @@ local function bringSidesInward(offsets,bounds,rx,dx,hasDiagonals,w,pad)
   return rx
 end
 
-function Render.ringLayout(model,perspectives,pad,globalDirectionBounds)
+function Render.ringLayout(model,perspectives,pad,globalDirectionBounds,spacingPct,roundnessPct,reflection,crop)
   local count=#perspectives
   local w,h=model.width,model.height
   pad=math.max(0,math.floor(pad or 1))
+  local scale=math.max(0.2,math.min(3.0,(spacingPct or 100)/100))
+  local roundT=math.max(0,math.min(1,(roundnessPct or 0)/100))
   if count==0 then return {width=w,height=h,positions={}} end
 
   local bounds=Render.directionBounds(model,perspectives)
@@ -579,8 +598,8 @@ function Render.ringLayout(model,perspectives,pad,globalDirectionBounds)
         factor=math.max(factor,1/separation)
       end
     end
-    local rx=math.ceil((w+pad+1)*factor)
-    local ry=math.ceil((h+pad+1)*factor)
+    local rx=math.max(1,math.floor(math.ceil((w+pad+1)*factor)*scale+0.5))
+    local ry=math.max(1,math.floor(math.ceil((h+pad+1)*factor)*scale+0.5))
     local minX,minY,maxX,maxY=math.huge,math.huge,-math.huge,-math.huge
     for i,p in ipairs(normalized) do
       local x=math.floor(rx*p.x+0.5)
@@ -590,15 +609,51 @@ function Render.ringLayout(model,perspectives,pad,globalDirectionBounds)
       maxX,maxY=math.max(maxX,x+w),math.max(maxY,y+h)
     end
     for _,p in ipairs(positions) do p.x=p.x-minX; p.y=p.y-minY end
-    return ringMargin(maxX-minX,maxY-minY,positions,model,nil,nil,artBounds)
+    return ringMargin(maxX-minX,maxY-minY,positions,model,nil,nil,artBounds,reflection,nil,crop)
   end
 
-  local rx,ry,dx,dy=compactOffsets(w,h,pad,hasDiagonals)
+  local cellW,cellH=0,0
+  for _,b in pairs(bounds) do
+    if type(b)=="table" and b.width and b.height then
+      cellW=math.max(cellW,b.width)
+      cellH=math.max(cellH,b.height)
+    end
+  end
+  if cellW<=0 or cellH<=0 then cellW,cellH=w,h end
+
+  local rx,ry,dx,dy=compactOffsets(cellW,cellH,pad,hasDiagonals)
   local offsets={
     N={0,-ry},NE={dx,-dy},E={rx,0},SE={dx,dy},
     S={0,ry},SW={-dx,dy},W={-rx,0},NW={-dx,-dy},
   }
-  rx=bringSidesInward(offsets,bounds,rx,dx,hasDiagonals,w,pad)
+  rx=bringSidesInward(offsets,bounds,rx,dx,hasDiagonals,cellW,pad)
+  if roundT>0 then
+    local radius=math.max(rx,ry)
+    local diag=radius*0.70710678
+    local circle={
+      N={0,-radius}, NE={diag,-diag}, E={radius,0}, SE={diag,diag},
+      S={0,radius}, SW={-diag,diag}, W={-radius,0}, NW={-diag,-diag},
+    }
+    local maxX,maxY=1,1
+    for dir,off in pairs(offsets) do
+      local c=circle[dir]
+      off[1]=math.floor(off[1]*(1-roundT)+c[1]*roundT+0.5)
+      off[2]=math.floor(off[2]*(1-roundT)+c[2]*roundT+0.5)
+      maxX=math.max(maxX,math.abs(off[1]))
+      maxY=math.max(maxY,math.abs(off[2]))
+    end
+    rx,ry=maxX,maxY
+  end
+  if scale~=1 then
+    local maxX,maxY=1,1
+    for _,off in pairs(offsets) do
+      off[1]=math.floor(off[1]*scale+0.5)
+      off[2]=math.floor(off[2]*scale+0.5)
+      maxX=math.max(maxX,math.abs(off[1]))
+      maxY=math.max(maxY,math.abs(off[2]))
+    end
+    rx,ry=maxX,maxY
+  end
   local width,height=2*rx+w,2*ry+h
   local centerX,centerY=rx+w/2,ry+h/2
   local used,extra={},{}
@@ -628,12 +683,107 @@ function Render.ringLayout(model,perspectives,pad,globalDirectionBounds)
     end
     height=extraY+rowCount*h+(rowCount-1)*pad
   end
-  return ringMargin(width,height,positions,model,centerX,centerY,artBounds)
+  -- Recorta espacio vacio usando las cotas reales del arte de cada direccion (en Centro fijo usa la union global).
+  local minX,minY,maxX,maxY=math.huge,math.huge,-math.huge,-math.huge
+  for i,pos in ipairs(positions) do
+    local p=perspectives[i]
+    if pos and p and (not p.absent or globalDirectionBounds~=nil) then
+      local b = (globalDirectionBounds and p.direction and globalDirectionBounds[p.direction])
+        or (bounds and p.direction and bounds[p.direction])
+        or artBounds[i]
+      if type(b) == "table" and b.width and b.height and b.width > 0 and b.height > 0 then
+        minX=math.min(minX,pos.x+b.x)
+        minY=math.min(minY,pos.y+b.y)
+        maxX=math.max(maxX,pos.x+b.x+b.width)
+        maxY=math.max(maxY,pos.y+b.y+b.height)
+      else
+        minX=math.min(minX,pos.x)
+        minY=math.min(minY,pos.y)
+        maxX=math.max(maxX,pos.x+w)
+        maxY=math.max(maxY,pos.y+h)
+      end
+    end
+  end
+  if maxX>minX and maxY>minY then
+    for _,pos in ipairs(positions) do
+      if pos then pos.x=pos.x-minX; pos.y=pos.y-minY end
+    end
+    width,height=maxX-minX,maxY-minY
+    centerX,centerY=centerX-minX,centerY-minY
+  end
+  return ringMargin(width,height,positions,model,centerX,centerY,artBounds,reflection,cellH,crop)
 end
 
-function Render.composeRing(model, perspectives, indices, layout)
+local depthRank = { N=1, NE=2, NW=2, E=3, W=3, SE=4, SW=4, S=5 }
+
+function Render.depthOrder(perspectives)
+  local order = {}
+  for i = 1, #perspectives do order[i] = i end
+  table.sort(order, function(a, b)
+    local ra = depthRank[perspectives[a] and perspectives[a].direction] or 0
+    local rb = depthRank[perspectives[b] and perspectives[b].direction] or 0
+    if ra ~= rb then return ra < rb end
+    return a < b
+  end)
+  return order
+end
+
+local function flipImageVertical(src)
+  local flipped = Image(src.width, src.height, src.colorMode)
+  flipped:clear(0)
+  local ok = pcall(function()
+    flipped:drawImage(src, Point(0, 0), 255, BlendMode.NORMAL)
+    flipped:flip(FlipType.VERTICAL)
+  end)
+  if ok then return flipped end
+  local h = src.height
+  for y = 0, h - 1 do
+    local dy = h - 1 - y
+    for x = 0, src.width - 1 do
+      local px = src:getPixel(x, y)
+      if px ~= 0 then flipped:putPixel(x, dy, px) end
+    end
+  end
+  return flipped
+end
+
+local function reflectionFootY(model, perspective, ordinal, fallbackH)
+  if model and perspective and model.frameBounds then
+    -- Usa el frame 1 de la perspectiva como linea de suelo fija (si esta vacio, el primer frame con pixeles).
+    local fb = model.frameBounds[perspective.from]
+    if fb and fb.height > 0 then
+      return (fb.y + fb.height) - model.y
+    end
+    for f = perspective.from + 1, perspective.to do
+      local f2 = model.frameBounds[f]
+      if f2 and f2.height > 0 then
+        return (f2.y + f2.height) - model.y
+      end
+    end
+  end
+  local b = model and perspective and model:perspectiveBounds(perspective)
+  return b and (b.y + b.height) or fallbackH
+end
+
+function Render.composeRing(model, perspectives, indices, layout, reflection, reflectionOpacity)
   local result = newRgbImage(layout.width, layout.height)
-  for i, perspective in ipairs(perspectives) do
+  local order = Render.depthOrder(perspectives)
+  if reflection then
+    local alpha = math.max(1, math.min(255, math.floor((reflectionOpacity or 10) * 255 / 100 + 0.5)))
+    for _, i in ipairs(order) do
+      local perspective = perspectives[i]
+      local ordinal = indices[i]
+      local image = model:get(perspective, ordinal)
+      local position = layout.positions[i]
+      if image and position then
+        local footY = reflectionFootY(model, perspective, ordinal, image.height)
+        local flipped = flipImageVertical(image)
+        result:drawImage(flipped, Point(position.x, position.y + 2 * footY - image.height - 1), alpha, BlendMode.NORMAL)
+      end
+    end
+  end
+  for _, i in ipairs(order) do
+    local perspective = perspectives[i]
     local image = model:get(perspective, indices[i])
     local position = layout.positions[i]
     if image and position then
@@ -777,19 +927,33 @@ local modeBounds = {}
 local initialMode = saved.mode == MODE_PARALLEL and MODE_PARALLEL or MODE_POSE
 local lastBounds
 local boundsDirty = 0
-local ZOOM_LEVELS = {1/256, 1/128, 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32}
+local ZOOM_LEVELS = {1/256, 1/128, 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 3/4, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32}
 local state = {
   sprite=nil, group=nil, groups={}, perspectives={}, model=nil, layout=nil,
   playlist={}, stable=nil, fixedCenter=saved.fixedCenter == true,
   mode=initialMode,
   mirror=saved.mirror ~= false,
   transparent=saved.transparent == true,
+  reflection=saved.reflection == true,
+  reflectionOpacity=math.max(5, math.min(95, math.floor((tonumber(saved.reflectionOpacity) or 10) + 0.5))),
+  defaultAllRepeats=math.max(0, math.min(20, math.floor((tonumber(saved.defaultAllRepeats) or 0) + 0.5))),
+  allRepeats=type(saved.allRepeats) == "table" and saved.allRepeats or {},
+  crop={
+    l=math.max(-200, math.min(200, math.floor((type(saved.crop)=="table" and tonumber(saved.crop.l) or 0) + 0.5))),
+    r=math.max(-200, math.min(200, math.floor((type(saved.crop)=="table" and tonumber(saved.crop.r) or 0) + 0.5))),
+    t=math.max(-200, math.min(200, math.floor((type(saved.crop)=="table" and tonumber(saved.crop.t) or 0) + 0.5))),
+    b=math.max(-200, math.min(200, math.floor((type(saved.crop)=="table" and tonumber(saved.crop.b) or 0) + 0.5))),
+  },
   background=Color{r=tonumber(saved.r) or 125, g=tonumber(saved.g) or 173, b=tonumber(saved.b) or 124, a=255},
   pose=1, maxPose=1, scene=1, scenes={}, elapsed=0, playing=true,
   rotationIndex=1, rotationScenes={}, rotationPlaying=true,
   rotationPingPong=saved.rotationPingPong ~= false,
+  parallelPingPong=saved.parallelPingPong == true,
   altWheelFrames=saved.altWheelFrames ~= false,
+  showOptions=saved.showOptions == true,
   speed=math.max(10, math.min(1000, math.floor((tonumber(saved.speed) or 100) + 0.5))),
+  ringSpacing=math.max(20, math.min(300, math.floor((tonumber(saved.ringSpacing) or 100) + 0.5))),
+  ringRoundness=math.max(0, math.min(100, math.floor((tonumber(saved.ringRoundness) or 0) + 0.5))),
   clock=os.clock(), dirtyAt=nil, warning=nil, error=nil, hover=nil,
   zones={}, previewRect=nil, stageRect=nil, viewScale=nil, lastFrameNum=nil,
   -- Cada apertura comienza encajando el lienzo; el zoom manual se conserva al alternar modos durante la sesion.
@@ -827,9 +991,12 @@ function F.savePrefs()
   local prefs = allPrefs()
   local entry = {
     mode=state.mode, mirror=state.mirror, transparent=state.transparent,
-    rotationPingPong=state.rotationPingPong, fixedCenter=state.fixedCenter,
-    altWheelFrames=state.altWheelFrames,
-    speed=state.speed,
+    reflection=state.reflection, reflectionOpacity=state.reflectionOpacity,
+    defaultAllRepeats=state.defaultAllRepeats, allRepeats=state.allRepeats,
+    crop=state.crop,
+    rotationPingPong=state.rotationPingPong, parallelPingPong=state.parallelPingPong, fixedCenter=state.fixedCenter,
+    altWheelFrames=state.altWheelFrames, showOptions=state.showOptions,
+    speed=state.speed, ringSpacing=state.ringSpacing, ringRoundness=state.ringRoundness,
     r=state.background.red, g=state.background.green, b=state.background.blue,
   }
   if lastBounds then
@@ -876,7 +1043,7 @@ function F.frameOrder(p)
   local order = {}
   local backwards = p.aniDir == AniDir.REVERSE or
     (AniDir.PING_PONG_REVERSE ~= nil and p.aniDir == AniDir.PING_PONG_REVERSE)
-  local ping = p.aniDir == AniDir.PING_PONG or
+  local ping = state.parallelPingPong or p.aniDir == AniDir.PING_PONG or
     (AniDir.PING_PONG_REVERSE ~= nil and p.aniDir == AniDir.PING_PONG_REVERSE)
   if backwards then
     for i = p.length, 1, -1 do order[#order+1] = i end
@@ -896,7 +1063,7 @@ end
 -- The parallel mode advances all tag timelines from the same instant. Different
 -- durations remain visible in the comparison. When the common loop is practical
 -- use it, so the exported GIF also closes its cycle cleanly.
-function F.makeParallelScenes(perspectives)
+function F.makeParallelScenes(perspectives, singleCycle)
   local tracks = {}
   local longest, common, limit = 1, 1, 30000
   for i, perspective in ipairs(perspectives) do
@@ -911,18 +1078,22 @@ function F.makeParallelScenes(perspectives)
       longest = math.max(longest, cycle)
     end
   end
-  limit = math.max(limit, longest)
-  for _, track in ipairs(tracks) do
-    common = common / gcd(common, track.cycle) * track.cycle
-    if common > limit then break end
+  local horizon = longest
+  local warning = nil
+  if not singleCycle then
+    limit = math.max(limit, longest)
+    for _, track in ipairs(tracks) do
+      common = common / gcd(common, track.cycle) * track.cycle
+      if common > limit then break end
+    end
+    horizon = common <= limit and common or longest
+    local estimated = 0
+    for _, track in ipairs(tracks) do
+      estimated = estimated + #track.order * math.ceil(horizon / track.cycle)
+    end
+    if estimated > 5000 then horizon = longest end
+    warning = horizon ~= common and "Ciclos de distinta duracion; se repite el ciclo mas largo." or nil
   end
-  local horizon = common <= limit and common or longest
-  local estimated = 0
-  for _, track in ipairs(tracks) do
-    estimated = estimated + #track.order * math.ceil(horizon / track.cycle)
-  end
-  if estimated > 5000 then horizon = longest end
-  local warning = horizon ~= common and "Ciclos de distinta duracion; se repite el ciclo mas largo." or nil
   local scenes, elapsed = {}, 0
   while #tracks > 0 and elapsed < horizon do
     local duration, indices = horizon - elapsed, {}
@@ -947,31 +1118,54 @@ end
 -- Giro horario de una pose: la direccion cambia, el indice relativo no.
 local rotationRank = {N=1, NE=2, E=3, SE=4, S=5, SW=6, W=7, NW=8}
 
+function F.groupRepeatCount(grp)
+  if not grp then return 1 end
+  local custom = state.allRepeats and state.allRepeats[grp.name]
+  if type(custom) == "number" then
+    return math.max(0, math.min(50, math.floor(custom + 0.5)))
+  end
+  if state.defaultAllRepeats and state.defaultAllRepeats > 0 then
+    return math.max(1, math.min(50, state.defaultAllRepeats))
+  end
+  return (grp.repeats and grp.repeats > 0) and math.min(grp.repeats, 50) or 1
+end
+
 function F.makeRotationScenes()
   local scenes = {}
   for _, entry in ipairs(state.playlist) do
-    local ordered = {}
-    for i, p in ipairs(entry.perspectives) do
-      if not p.absent then ordered[#ordered+1] = {perspective=p, order=i} end
-    end
-    table.sort(ordered,function(a,b)
-      local first = rotationRank[a.perspective.direction] or 9
-      local second = rotationRank[b.perspective.direction] or 9
-      if first ~= second then return first < second end
-      return a.order < b.order
-    end)
-    local firstScene = #scenes+1
-    for _, item in ipairs(ordered) do
-      local p = item.perspective
-      scenes[#scenes+1] = {
-        perspective=p, ordinal=state.pose <= p.length and state.pose or false,
-        duration=ROTATION_INTERVAL, groupName=entry.group.name,
-      }
-    end
-    -- El ping-pong completa el ciclo de cada tag antes de pasar al siguiente.
-    if not state.mirror and state.rotationPingPong then
-      for i = #scenes-1, firstScene+1, -1 do
-        scenes[#scenes+1] = scenes[i]
+    local reps = (state.group and state.group.all) and F.groupRepeatCount(entry.group) or 1
+    if reps > 0 then
+      local ordered = {}
+      for i, p in ipairs(entry.perspectives) do
+        if not p.absent then ordered[#ordered+1] = {perspective=p, order=i} end
+      end
+      table.sort(ordered,function(a,b)
+        local first = rotationRank[a.perspective.direction] or 9
+        local second = rotationRank[b.perspective.direction] or 9
+        if first ~= second then return first < second end
+        return a.order < b.order
+      end)
+      local firstScene = #scenes+1
+      for _, item in ipairs(ordered) do
+        local p = item.perspective
+        scenes[#scenes+1] = {
+          perspective=p, ordinal=state.pose <= p.length and state.pose or false,
+          duration=ROTATION_INTERVAL, groupName=entry.group.name,
+        }
+      end
+      -- El ping-pong completa el ciclo de cada tag antes de pasar al siguiente.
+      if not state.mirror and state.rotationPingPong then
+        for i = #scenes-1, firstScene+1, -1 do
+          scenes[#scenes+1] = scenes[i]
+        end
+      end
+      if reps > 1 then
+        local lastScene = #scenes
+        for _ = 2, reps do
+          for i = firstScene, lastScene do
+            scenes[#scenes+1] = scenes[i]
+          end
+        end
       end
     end
   end
@@ -1005,18 +1199,296 @@ function F.animationOptions()
   return options
 end
 
-function F.updateWidgets()
+function F.updateWidgets(preserveBounds)
   if not dlg then return end
+  local keepBounds
+  if preserveBounds then
+    pcall(function() keepBounds = dlg.bounds end)
+  end
   updating = true
-  local options = F.animationOptions()
-  dlg:modify{id="animation", options=options, option=state.group and state.group.label or NO_GROUP}
-  dlg:modify{id="export", enabled=state.model ~= nil and #state.scenes > 0}
-  dlg:modify{id="exportSheet", enabled=state.model ~= nil and #state.scenes > 0}
-  dlg:modify{id="pingpong", visible=state.mode == MODE_POSE, enabled=state.mode == MODE_POSE and not state.mirror}
+  local show = state.showOptions == true
+  local isPose = state.mode == MODE_POSE
+  local isPar = state.mode == MODE_PARALLEL
   local all = state.group and state.group.all
-  dlg:modify{id="fixedCenter", visible=state.mode == MODE_PARALLEL,
+  dlg:modify{id="mirror", visible=show}
+  dlg:modify{
+    id="pingpong", visible=show,
+    enabled=isPar or (isPose and not state.mirror),
+    selected=isPar and state.parallelPingPong or state.rotationPingPong,
+  }
+  dlg:modify{id="fixedCenter", visible=show and isPar,
     enabled=not all, selected=all or state.fixedCenter}
+  dlg:modify{id="transparent", visible=show}
+  dlg:modify{id="optionsActions", visible=show}
+  dlg:modify{id="speedSlider", visible=show}
+  dlg:modify{id="spacingSlider", visible=show and isPar}
+  dlg:modify{id="roundnessSlider", visible=show and isPar}
   updating = false
+  if keepBounds then
+    pcall(function() dlg.bounds = keepBounds end)
+  end
+end
+
+local cropMenuDlg = nil
+
+function F.closeCropMenu()
+  if cropMenuDlg then
+    local m = cropMenuDlg
+    cropMenuDlg = nil
+    pcall(function() m:close() end)
+  end
+end
+
+function F.openCropMenu()
+  if cropMenuDlg then
+    F.closeCropMenu()
+    return
+  end
+  local pop
+  local activeCropCommit = nil
+  local function allValue()
+    if state.crop.l == state.crop.r and state.crop.l == state.crop.t and state.crop.l == state.crop.b then
+      return state.crop.l
+    end
+    return 0
+  end
+  pop = Dialog{
+    title="Margen (px)",
+    onclose=function()
+      if activeCropCommit then activeCropCommit() end
+      if cropMenuDlg == pop then cropMenuDlg = nil end
+      F.repaint()
+    end,
+  }
+  local function addCropRow(id, label, getFn, setFn)
+    local boxW, gap = 42, 4
+    local dragging, editing, editBuf, replaceOnType = false, false, "", false
+    local lastW = 190
+    local function commitEdit()
+      if not editing then return end
+      editing = false
+      if activeCropCommit == commitEdit then activeCropCommit = nil end
+      local v = tonumber(editBuf)
+      if v then
+        v = math.max(-200, math.min(200, math.floor(v + 0.5)))
+        setFn(v)
+      end
+      if pop then pop:repaint() end
+    end
+    local function valueFromX(x)
+      local sliderW = math.max(10, lastW - boxW - gap)
+      local t = math.max(0, math.min(1, x / sliderW))
+      return math.floor(-80 + t * 160 + 0.5)
+    end
+    pop:canvas{
+      id=id, label=label, width=190, height=18, hexpand=true, vexpand=false, focus=true,
+      onpaint=function(ev)
+        local gc = ev.context
+        local w, h = gc.width, gc.height
+        lastW = w
+        local sliderW = math.max(10, w - boxW - gap)
+        local boxX = sliderW + gap
+        local val = getFn()
+        gc.color = PAL.surface
+        gc:fillRect(Rectangle(0, 0, sliderW, h))
+        local zeroX = math.floor(sliderW / 2)
+        local t = math.max(0, math.min(1, (val + 80) / 160))
+        local vx = math.floor(1 + (sliderW - 2) * t + 0.5)
+        local fx1, fx2 = math.min(zeroX, vx), math.max(zeroX, vx)
+        if fx2 > fx1 then
+          gc.color = dragging and PAL.active or PAL.button
+          gc:fillRect(Rectangle(fx1, 1, fx2 - fx1, h - 2))
+        end
+        gc.color = PAL.dim
+        gc:fillRect(Rectangle(zeroX, 1, 1, h - 2))
+        gc.color = PAL.line
+        gc:strokeRect(Rectangle(0, 0, sliderW, h))
+        gc.color = Color{r=26, g=26, b=26}
+        gc:fillRect(Rectangle(boxX, 0, boxW, h))
+        gc.color = editing and PAL.active or PAL.line
+        gc:strokeRect(Rectangle(boxX, 0, boxW, h))
+        local txt = editing and (editBuf .. "|") or tostring(val)
+        local sz = gc:measureText(txt)
+        gc.color = PAL.text
+        gc:fillText(txt, boxX + math.max(3, math.floor((boxW - sz.width) / 2)), math.floor((h - sz.height) / 2))
+      end,
+      onmousedown=function(ev)
+        if activeCropCommit and activeCropCommit ~= commitEdit then activeCropCommit() end
+        local sliderW = math.max(10, lastW - boxW - gap)
+        if ev.x >= sliderW + gap then
+          editing = true
+          editBuf = tostring(getFn())
+          replaceOnType = true
+          activeCropCommit = commitEdit
+          pop:repaint()
+        else
+          if editing then commitEdit() end
+          dragging = true
+          setFn(valueFromX(ev.x))
+          pop:repaint()
+        end
+      end,
+      onmousemove=function(ev)
+        if dragging then
+          setFn(valueFromX(ev.x))
+          pop:repaint()
+        end
+      end,
+      onmouseup=function() dragging = false end,
+      onwheel=function(ev)
+        if editing then commitEdit() end
+        local d = (ev.deltaY or 0) < 0 and 1 or -1
+        local step = ev.shiftKey and 5 or 1
+        setFn(math.max(-200, math.min(200, getFn() + d * step)))
+        pop:repaint()
+      end,
+      onkeydown=function(ev)
+        if not editing then return end
+        if ev.code == "Enter" or ev.code == "NumpadEnter" then
+          commitEdit()
+        elseif ev.code == "Escape" then
+          editing = false
+          if activeCropCommit == commitEdit then activeCropCommit = nil end
+          pop:repaint()
+        elseif ev.code == "Backspace" then
+          if replaceOnType then editBuf = "" else editBuf = editBuf:sub(1, -2) end
+          replaceOnType = false
+          pop:repaint()
+        elseif ev.code == "Minus" or ev.code == "NumpadSubtract" or ev.key == "-" then
+          if replaceOnType then
+            editBuf = "-"
+            replaceOnType = false
+          elseif editBuf == "" then
+            editBuf = "-"
+          elseif editBuf:sub(1, 1) == "-" then
+            editBuf = editBuf:sub(2)
+          else
+            editBuf = "-" .. editBuf
+          end
+          pop:repaint()
+        else
+          local digit = ev.code and (ev.code:match("^Digit(%d)$") or ev.code:match("^Numpad(%d)$"))
+          if not digit and type(ev.key) == "string" and ev.key:match("^%d$") then digit = ev.key end
+          if digit then
+            if replaceOnType then
+              editBuf = digit
+              replaceOnType = false
+            elseif #editBuf < 4 then
+              editBuf = editBuf .. digit
+            end
+            pop:repaint()
+          else
+            return
+          end
+        end
+        pcall(function() ev:stopPropagation() end)
+      end,
+    }
+  end
+  local function applyCrop()
+    F.updateRingLayout()
+    boundsDirty = 2
+  end
+  addCropRow("call", "Todas", allValue, function(v) state.crop = {l=v, r=v, t=v, b=v}; applyCrop() end)
+  addCropRow("cl", "Izquierda", function() return state.crop.l end, function(v) state.crop.l = v; applyCrop() end)
+  addCropRow("cr", "Derecha",   function() return state.crop.r end, function(v) state.crop.r = v; applyCrop() end)
+  addCropRow("ct", "Arriba",    function() return state.crop.t end, function(v) state.crop.t = v; applyCrop() end)
+  addCropRow("cb", "Abajo",     function() return state.crop.b end, function(v) state.crop.b = v; applyCrop() end)
+  pop:button{
+    id="reset", text="Reset (0)",
+    onclick=function()
+      if activeCropCommit then activeCropCommit() end
+      state.crop = {l=0, r=0, t=0, b=0}
+      F.updateRingLayout()
+      F.savePrefs()
+      pop:repaint()
+    end,
+  }
+  pop:button{id="done", text="Listo", onclick=function() if activeCropCommit then activeCropCommit() end; F.savePrefs(); F.closeCropMenu() end}
+  cropMenuDlg = pop
+  local okBounds, db = pcall(function() return dlg.bounds end)
+  if okBounds and db then
+    pop:show{wait=false, autoscrollbars=false, bounds=Rectangle(db.x + math.max(10, db.width - 280), db.y + 64, 270, 198)}
+  else
+    pop:show{wait=false, autoscrollbars=false}
+  end
+end
+
+local reflectionMenuDlg = nil
+
+function F.closeReflectionMenu()
+  if reflectionMenuDlg then
+    local m = reflectionMenuDlg
+    reflectionMenuDlg = nil
+    pcall(function() m:close() end)
+  end
+end
+
+function F.openReflectionMenu()
+  if reflectionMenuDlg then
+    F.closeReflectionMenu()
+    return
+  end
+  local pop
+  pop = Dialog{
+    title="Opacidad del reflejo",
+    onclose=function()
+      if reflectionMenuDlg == pop then reflectionMenuDlg = nil end
+      F.repaint()
+    end,
+  }
+  pop:slider{
+    id="op", label="Opacidad %", min=5, max=95, value=state.reflectionOpacity,
+    onchange=function()
+      local v = tonumber(pop.data.op) or 10
+      state.reflectionOpacity = math.max(5, math.min(95, math.floor(v + 0.5)))
+      if not state.reflection then
+        state.reflection = true
+        F.updateRingLayout()
+      else
+        F.repaint()
+      end
+      boundsDirty = 2
+    end,
+  }
+  pop:button{id="close", text="Listo", onclick=function() F.closeReflectionMenu() end}
+  reflectionMenuDlg = pop
+  local okBounds, db = pcall(function() return dlg.bounds end)
+  if okBounds and db then
+    pop:show{wait=false, autoscrollbars=false, bounds=Rectangle(db.x + math.max(10, db.width - 250), db.y + 88, 240, 86)}
+  else
+    pop:show{wait=false, autoscrollbars=false}
+  end
+end
+
+function F.pickBackgroundColor()
+  local original = state.background
+  local cp = Dialog{title="Color de fondo"}
+  cp:color{
+    id="c", label="Fondo", color=state.background,
+    onchange=function()
+      state.background = cp.data.c
+      F.repaint()
+    end,
+  }
+  cp:button{id="ok", text="Aceptar"}
+  cp:button{id="cancel", text="Cancelar"}
+  cp:show{wait=true}
+  if cp.data.ok then
+    state.background = cp.data.c
+    boundsDirty = 2
+  else
+    state.background = original
+  end
+  F.repaint()
+end
+
+function F.toggleOptions()
+  if updating or not dlg then return end
+  state.showOptions = not state.showOptions
+  F.updateWidgets(true)
+  boundsDirty = 2
+  F.repaint()
 end
 
 function F.activePose()
@@ -1044,21 +1516,74 @@ function F.activeRotationIndex(frameNumber)
   return nil
 end
 
+function F.stableGroupsKey()
+  if not (state.group and state.group.all) then return "__all__" end
+  local parts = {}
+  for _, g in ipairs(state.groups) do
+    if F.groupRepeatCount(g) > 0 then parts[#parts+1] = g.key end
+  end
+  return table.concat(parts, "|")
+end
+
 function F.stableResources()
-  if state.stable and state.stable.mirror == state.mirror then return state.stable end
+  local activeKey = F.stableGroupsKey()
+  local cropKey = string.format("%d,%d,%d,%d", state.crop.l, state.crop.r, state.crop.t, state.crop.b)
+  if state.stable and state.stable.mirror == state.mirror and state.stable.activeKey == activeKey then
+    if state.stable.ringSpacing ~= state.ringSpacing
+        or state.stable.ringRoundness ~= state.ringRoundness
+        or state.stable.reflection ~= state.reflection
+        or state.stable.cropKey ~= cropKey then
+      state.stable.ringSpacing = state.ringSpacing
+      state.stable.ringRoundness = state.ringRoundness
+      state.stable.reflection = state.reflection
+      state.stable.cropKey = cropKey
+      state.stable.layout = Render.ringLayout(
+        state.stable.model, state.stable.firstPerspectives, 1, state.stable.bounds,
+        state.ringSpacing, state.ringRoundness, state.reflection, state.crop)
+    end
+    return state.stable
+  end
   local slots, aligned = M.stableSlots(state.groups,state.mirror)
   local flat = {}
+  local isAll = state.group and state.group.all
   for _, group in ipairs(state.groups) do
-    for _, p in ipairs(aligned[group.key]) do
-      if not p.absent then flat[#flat+1] = p end
+    if not isAll or F.groupRepeatCount(group) > 0 then
+      for _, p in ipairs(aligned[group.key]) do
+        if not p.absent then flat[#flat+1] = p end
+      end
+    end
+  end
+  if #flat == 0 then
+    for _, group in ipairs(state.groups) do
+      for _, p in ipairs(aligned[group.key]) do
+        if not p.absent then flat[#flat+1] = p end
+      end
     end
   end
   local model = Render.new(state.sprite,flat,true)
   local bounds = Render.directionBounds(model,flat)
   local first = state.groups[1]
-  local layout = Render.ringLayout(model,first and aligned[first.key] or slots,1,bounds)
-  state.stable={mirror=state.mirror, slots=slots, aligned=aligned, model=model, layout=layout}
+  local firstPerspectives = first and aligned[first.key] or slots
+  local layout = Render.ringLayout(model,firstPerspectives,1,bounds,state.ringSpacing,state.ringRoundness,state.reflection,state.crop)
+  state.stable={
+    mirror=state.mirror, activeKey=activeKey,
+    ringSpacing=state.ringSpacing, ringRoundness=state.ringRoundness,
+    reflection=state.reflection, cropKey=cropKey,
+    slots=slots, aligned=aligned, model=model, bounds=bounds,
+    firstPerspectives=firstPerspectives, layout=layout,
+  }
   return state.stable
+end
+
+function F.updateRingLayout()
+  if not state.model then return end
+  if state.fixedCenter or (state.group and state.group.all) then
+    local stable = F.stableResources()
+    state.layout = stable.layout
+  else
+    state.layout = Render.ringLayout(state.model, state.perspectives, 1, nil, state.ringSpacing, state.ringRoundness, state.reflection, state.crop)
+  end
+  F.repaint()
 end
 
 function F.loadGroup(group, preserve)
@@ -1076,7 +1601,7 @@ function F.loadGroup(group, preserve)
   if not group then
     state.pose = 1
     F.resetPlayback()
-    F.updateWidgets()
+    F.updateWidgets(true)
     F.repaint()
     return
   end
@@ -1091,7 +1616,7 @@ function F.loadGroup(group, preserve)
     else
       local perspectives=M.makePerspectives(group,state.mirror)
       state.model=Render.new(state.sprite,perspectives)
-      state.layout=Render.ringLayout(state.model,perspectives,1)
+      state.layout=Render.ringLayout(state.model,perspectives,1,nil,state.ringSpacing,state.ringRoundness,state.reflection,state.crop)
       state.playlist[1]={group=group,perspectives=perspectives}
     end
     state.perspectives=state.playlist[1] and state.playlist[1].perspectives or {}
@@ -1105,13 +1630,18 @@ function F.loadGroup(group, preserve)
     F.resetPlayback()
     state.rotationScenes=F.makeRotationScenes()
     for _, entry in ipairs(state.playlist) do
-      local scenes, warning = F.makeParallelScenes(entry.perspectives)
-      for _, scene in ipairs(scenes) do
-        scene.perspectives=entry.perspectives
-        scene.groupName=entry.group.name
-        state.scenes[#state.scenes+1]=scene
+      local reps = group.all and F.groupRepeatCount(entry.group) or 1
+      if reps > 0 then
+        local scenes, warning = F.makeParallelScenes(entry.perspectives, group.all)
+        for _ = 1, reps do
+          for _, scene in ipairs(scenes) do
+            scene.perspectives=entry.perspectives
+            scene.groupName=entry.group.name
+            state.scenes[#state.scenes+1]=scene
+          end
+        end
+        if warning then state.warning=warning end
       end
-      if warning then state.warning=warning end
     end
     if preserve then
       if #state.scenes > 0 then state.scene = math.max(1, math.min(prevScene, #state.scenes)) end
@@ -1122,7 +1652,7 @@ function F.loadGroup(group, preserve)
     state.model, state.layout = nil, nil
     state.error = tostring(err)
   end
-  F.updateWidgets()
+  F.updateWidgets(true)
   F.repaint()
 end
 
@@ -1198,6 +1728,23 @@ function F.bindSprite(sprite)
   end
 end
 
+function F.activeParallelScene(frameNumber)
+  if not frameNumber then return nil end
+  for scIdx, scene in ipairs(state.scenes) do
+    local perspectives = scene.perspectives or state.perspectives
+    if scene.indices and perspectives then
+      for i, p in ipairs(perspectives) do
+        if not p.absent and not p.mirrored and frameNumber >= p.from and frameNumber <= p.to then
+          if scene.indices[i] == frameNumber - p.from + 1 then
+            return scIdx
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
 function F.siteChanged()
   if closing or exporting then return end
   if app.activeSprite ~= state.sprite then
@@ -1219,6 +1766,13 @@ function F.siteChanged()
             state.elapsed, state.clock = 0, os.clock()
             F.repaint()
           end
+        else
+          local sc = F.activeParallelScene(number)
+          if sc and sc ~= state.scene then
+            state.scene = sc
+            state.elapsed, state.clock = 0, os.clock()
+            F.repaint()
+          end
         end
         return
       end
@@ -1237,6 +1791,13 @@ function F.siteChanged()
         changed = true
       end
       if changed then F.repaint() end
+    else
+      local sc = F.activeParallelScene(number)
+      if sc and sc ~= state.scene then
+        state.scene = sc
+        state.elapsed, state.clock = 0, os.clock()
+        F.repaint()
+      end
     end
   end
 end
@@ -1245,14 +1806,36 @@ function F.sceneImage(scene, useTransparent)
   local artwork
   if scene.perspective then
     -- Conserva el lienzo original y su punto de registro en todas las direcciones.
-    artwork = Image(state.sprite.width, state.sprite.height, ColorMode.RGB)
-    artwork:clear(0)
     local pose = state.model:get(scene.perspective, scene.ordinal)
+    local outW, outH = state.sprite.width, state.sprite.height
+    local ox, oy = 0, 0
+    local footY = pose and reflectionFootY(state.model, scene.perspective, scene.ordinal, pose.height) or 0
+    if state.reflection and pose then
+      local extraBottom = math.max(6, math.min(20, math.floor(pose.height * 0.30 + 0.5)))
+      local extraSides = math.max(2, math.min(12, math.floor(extraBottom * 0.60 + 0.5)))
+      local extraTop = math.max(2, math.min(10, math.floor(extraBottom * 0.45 + 0.5)))
+      ox, oy = extraSides, extraTop
+      outW = state.sprite.width + 2 * extraSides
+      outH = math.max(state.sprite.height + extraTop + extraBottom,
+        oy + state.model.y + footY + extraBottom)
+    end
+    local cl, cr, ct, cb = state.crop.l or 0, state.crop.r or 0, state.crop.t or 0, state.crop.b or 0
+    ox = ox + cl
+    oy = oy + ct
+    outW = math.max(8, outW + cl + cr)
+    outH = math.max(8, outH + ct + cb)
+    artwork = Image(outW, outH, ColorMode.RGB)
+    artwork:clear(0)
     if pose then
-      artwork:drawImage(pose, Point(state.model.x, state.model.y), 255, BlendMode.NORMAL)
+      if state.reflection then
+        local alpha = math.max(1, math.min(255, math.floor((state.reflectionOpacity or 10) * 255 / 100 + 0.5)))
+        local flipped = flipImageVertical(pose)
+        artwork:drawImage(flipped, Point(ox + state.model.x, oy + state.model.y + 2 * footY - pose.height - 1), alpha, BlendMode.NORMAL)
+      end
+      artwork:drawImage(pose, Point(ox + state.model.x, oy + state.model.y), 255, BlendMode.NORMAL)
     end
   else
-    artwork = Render.composeRing(state.model, scene.perspectives or state.perspectives, scene.indices, state.layout)
+    artwork = Render.composeRing(state.model, scene.perspectives or state.perspectives, scene.indices, state.layout, state.reflection, state.reflectionOpacity)
   end
   if useTransparent then return artwork end
   local image = Image(artwork.width, artwork.height, ColorMode.RGB)
@@ -1262,17 +1845,190 @@ function F.sceneImage(scene, useTransparent)
   return image
 end
 
-function F.selectAnimation()
-  if updating or not dlg then return end
-  if dlg.data.animation == ALL_GROUP.label and #state.groups > 0 then
-    F.loadGroup(ALL_GROUP,false)
+local function blendColor(base, tint, alpha)
+  if not tint then return base end
+  local inv = 1 - alpha
+  return Color{
+    r=math.floor(base.red * inv + tint.red * alpha + 0.5),
+    g=math.floor(base.green * inv + tint.green * alpha + 0.5),
+    b=math.floor(base.blue * inv + tint.blue * alpha + 0.5),
+    a=255,
+  }
+end
+
+function F.paintAnimationRow(gc, rect, label, color, isAll, isSelected, isHover, showArrow)
+  local base = isHover and Color{r=88,g=88,b=88} or PAL.button
+  local fill = color and blendColor(base, color, isSelected and 0.48 or 0.32) or (isSelected and PAL.active or base)
+  gc.color = fill
+  gc:fillRect(rect)
+  local barW = 5
+  if isAll and #state.groups > 0 then
+    local n = math.min(#state.groups, 4)
+    local sh = math.max(1, math.floor((rect.height - 2) / n))
+    for i = 1, n do
+      gc.color = state.groups[i].color or PAL.active
+      local y = rect.y + 1 + (i - 1) * sh
+      local rh = (i == n) and (rect.y + rect.height - 1 - y) or sh
+      gc:fillRect(Rectangle(rect.x + 1, y, barW, rh))
+    end
+  elseif color then
+    gc.color = color
+    gc:fillRect(Rectangle(rect.x + 1, rect.y + 1, barW, rect.height - 2))
+  end
+  gc.color = isSelected and PAL.text or PAL.line
+  gc:strokeRect(rect)
+  local textX = rect.x + barW + 6
+  local rightPad = showArrow and 18 or 6
+  local maxW = rect.width - (textX - rect.x) - rightPad
+  local text = label or NO_GROUP
+  if maxW > 0 then
+    if gc:measureText(text).width > maxW then
+      while #text > 1 and gc:measureText(text .. "...").width > maxW do
+        text = text:sub(1, #text - 1)
+      end
+      text = text .. "..."
+    end
+    local th = gc:measureText(text).height
+    gc.color = PAL.text
+    gc:fillText(text, textX, rect.y + math.floor((rect.height - th) / 2))
+  end
+  if showArrow then
+    local cx = rect.x + rect.width - 10
+    local cy = rect.y + math.floor(rect.height / 2)
+    gc.color = PAL.text
+    gc:fillRect(Rectangle(cx - 3, cy - 2, 7, 1))
+    gc:fillRect(Rectangle(cx - 2, cy - 1, 5, 1))
+    gc:fillRect(Rectangle(cx - 1, cy, 3, 1))
+    gc:fillRect(Rectangle(cx, cy + 1, 1, 1))
+  end
+end
+
+function F.animationItems()
+  local items = {}
+  if #state.groups > 0 then
+    items[1] = ALL_GROUP
+    for _, group in ipairs(state.groups) do items[#items+1] = group end
+  end
+  return items
+end
+
+function F.stepAnimation(delta)
+  local items = F.animationItems()
+  if #items == 0 then return end
+  local idx = 1
+  local curKey = state.group and state.group.key or nil
+  for i, item in ipairs(items) do
+    if item.key == curKey then idx = i; break end
+  end
+  idx = (idx - 1 + delta) % #items + 1
+  F.loadGroup(items[idx], false)
+end
+
+local animMenuDlg = nil
+
+function F.closeAnimationMenu()
+  if animMenuDlg then
+    local m = animMenuDlg
+    animMenuDlg = nil
+    pcall(function() m:close() end)
+  end
+end
+
+function F.openAnimationMenu()
+  if animMenuDlg then
+    F.closeAnimationMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  F.closeCropMenu()
     return
   end
-  for _, group in ipairs(state.groups) do
-    if group.label == dlg.data.animation then
-      F.loadGroup(group, false)
-      return
+  local items = F.animationItems()
+  if #items == 0 then return end
+  local rowH = 22
+  local visibleRows = math.min(#items, 16)
+  local listW = math.max(240, (lastBounds and (lastBounds.width - 40)) or 280)
+  local listH = visibleRows * rowH + 2
+  local scroll = 0
+  local maxScroll = math.max(0, #items - visibleRows)
+  local hoverIdx = nil
+  local curKey = state.group and state.group.key or nil
+  for i, item in ipairs(items) do
+    if item.key == curKey then
+      if i > visibleRows then scroll = math.min(maxScroll, i - visibleRows) end
+      break
     end
+  end
+  local menu
+  menu = Dialog{
+    title="Elegir animacion",
+    onclose=function()
+      if animMenuDlg == menu then animMenuDlg = nil end
+      F.repaint()
+    end,
+  }
+  menu:canvas{
+    id="list", width=listW, height=listH, hexpand=true, vexpand=true, focus=true,
+    onpaint=function(ev)
+      local gc = ev.context
+      gc.color = PAL.surface
+      gc:fillRect(Rectangle(0, 0, gc.width, gc.height))
+      for row = 0, visibleRows - 1 do
+        local i = scroll + row + 1
+        local item = items[i]
+        if item then
+          local rect = Rectangle(1, 1 + row * rowH, gc.width - 2, rowH - 1)
+          F.paintAnimationRow(gc, rect, item.label, item.color, item.all == true,
+            item.key == curKey, hoverIdx == i, false)
+        end
+      end
+    end,
+    onmousemove=function(ev)
+      local row = math.floor((ev.y - 1) / rowH)
+      local idx = (row >= 0 and row < visibleRows) and (scroll + row + 1) or nil
+      if idx and not items[idx] then idx = nil end
+      if idx ~= hoverIdx then hoverIdx = idx; menu:repaint() end
+    end,
+    onmouseleave=function()
+      if hoverIdx ~= nil then hoverIdx = nil; menu:repaint() end
+    end,
+    onwheel=function(ev)
+      if maxScroll == 0 then return end
+      local d = (ev.deltaY or 0) > 0 and 1 or -1
+      local nextScroll = math.max(0, math.min(maxScroll, scroll + d))
+      if nextScroll ~= scroll then scroll = nextScroll; menu:repaint() end
+    end,
+    onmouseup=function(ev)
+      local row = math.floor((ev.y - 1) / rowH)
+      local idx = (row >= 0 and row < visibleRows) and (scroll + row + 1) or nil
+      if idx and items[idx] then
+        local chosen = items[idx]
+        F.closeAnimationMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  F.closeCropMenu()
+        if not state.group or chosen.key ~= state.group.key then
+          F.loadGroup(chosen, false)
+        else
+          F.repaint()
+        end
+      end
+    end,
+    onkeydown=function(ev)
+      if ev.code == "Escape" then
+        F.closeAnimationMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  F.closeCropMenu()
+        pcall(function() ev:stopPropagation() end)
+      end
+    end,
+  }
+  animMenuDlg = menu
+  local okBounds, db = pcall(function() return dlg.bounds end)
+  if okBounds and db then
+    menu:show{wait=false, autoscrollbars=false, bounds=Rectangle(db.x + 20, db.y + 42, listW + 16, listH + 34)}
+  else
+    menu:show{wait=false, autoscrollbars=false}
   end
 end
 
@@ -1389,11 +2145,11 @@ end
 
 function F.switchMode(mode)
   if updating or mode == state.mode then return end
-  F.captureBounds()
-  local previous = lastBounds
-  if not previous and dlg then
-    pcall(function() previous = dlg.bounds end)
+  local currentBounds
+  if dlg then
+    pcall(function() currentBounds = dlg.bounds end)
   end
+  if not currentBounds then currentBounds = lastBounds end
   state.mode = mode
   if mode == MODE_POSE then
     local pose = F.activePose()
@@ -1404,14 +2160,13 @@ function F.switchMode(mode)
   state.zoomDrag = nil
   state.previewRect,state.stageRect,state.viewScale=nil,nil,nil
   if dlg then
-    dlg:modify{id="pingpong", visible=mode == MODE_POSE, enabled=mode == MODE_POSE and not state.mirror}
-    dlg:modify{id="fixedCenter", visible=mode == MODE_PARALLEL}
-    local target = modeBounds[mode] or F.defaultWindowBounds(previousBounds[mode] or previous)
-    readyBounds = false
-    lastBounds = target
-    modeBounds[mode] = target
-    boundsDirty = 2
-    pcall(function() dlg.bounds = target end)
+    F.updateWidgets(false)
+    if currentBounds then
+      lastBounds = currentBounds
+      modeBounds[mode] = currentBounds
+      boundsDirty = 2
+      pcall(function() dlg.bounds = currentBounds end)
+    end
   end
   F.repaint()
 end
@@ -1460,8 +2215,179 @@ function F.drawChecker(gc, rect)
   end
 end
 
+local function drawArrow(gc, cx, cy, up)
+  gc.color = PAL.text
+  if up then
+    gc:fillRect(Rectangle(cx, cy - 2, 1, 1))
+    gc:fillRect(Rectangle(cx - 1, cy - 1, 3, 1))
+    gc:fillRect(Rectangle(cx - 2, cy, 5, 1))
+    gc:fillRect(Rectangle(cx - 3, cy + 1, 7, 1))
+  else
+    gc:fillRect(Rectangle(cx - 3, cy - 2, 7, 1))
+    gc:fillRect(Rectangle(cx - 2, cy - 1, 5, 1))
+    gc:fillRect(Rectangle(cx - 1, cy, 3, 1))
+    gc:fillRect(Rectangle(cx, cy + 1, 1, 1))
+  end
+end
+
 local function contains(x,y,r)
   return r and x>=r.x and y>=r.y and x<r.x+r.width and y<r.y+r.height
+end
+
+local repeatsMenuDlg = nil
+
+function F.closeRepeatsMenu()
+  if repeatsMenuDlg then
+    local m = repeatsMenuDlg
+    repeatsMenuDlg = nil
+    pcall(function() m:close() end)
+  end
+end
+
+function F.openRepeatsMenu()
+  if repeatsMenuDlg then
+    F.closeRepeatsMenu()
+    return
+  end
+  if #state.groups == 0 then return end
+  local rowH = 22
+  local headerH = 26
+  local visibleRows = math.min(#state.groups, 14)
+  local listW = 250
+  local listH = headerH + visibleRows * rowH + 4
+  local scroll = 0
+  local maxScroll = math.max(0, #state.groups - visibleRows)
+  local popZones = {}
+  local function applyAndReload()
+    F.savePrefs()
+    if state.group and state.group.all then
+      F.loadGroup(ALL_GROUP, true)
+    else
+      F.repaint()
+    end
+    if repeatsMenuDlg then repeatsMenuDlg:repaint() end
+  end
+  local pop
+  pop = Dialog{
+    title="Repeticiones (Todas)",
+    onclose=function()
+      if repeatsMenuDlg == pop then repeatsMenuDlg = nil end
+      F.repaint()
+    end,
+  }
+  pop:canvas{
+    id="repList", width=listW, height=listH, hexpand=true, vexpand=true, focus=true,
+    onpaint=function(ev)
+      local gc = ev.context
+      local w, h = gc.width, gc.height
+      popZones = {rows={}}
+      gc.color = PAL.surface
+      gc:fillRect(Rectangle(0, 0, w, h))
+      -- Cabecera: Por defecto (Tag / 1x..20x) + Aplicar
+      gc.color = PAL.bar
+      gc:fillRect(Rectangle(0, 0, w, headerH))
+      gc.color = PAL.text
+      gc:fillText("Por defecto:", 6, 7)
+      local defMinus = Rectangle(w - 134, 4, 20, 18)
+      local defVal = Rectangle(w - 112, 4, 34, 18)
+      local defPlus = Rectangle(w - 76, 4, 20, 18)
+      local defReset = Rectangle(w - 52, 4, 48, 18)
+      popZones.defMinus, popZones.defPlus, popZones.defReset = defMinus, defPlus, defReset
+      local function miniBtn(r, txt, active)
+        gc.color = active and PAL.active or PAL.button
+        gc:fillRect(r)
+        gc.color = PAL.line
+        gc:strokeRect(r)
+        local sz = gc:measureText(txt)
+        gc.color = PAL.text
+        gc:fillText(txt, r.x + math.floor((r.width - sz.width) / 2), r.y + math.floor((r.height - sz.height) / 2))
+      end
+      miniBtn(defMinus, "-", false)
+      local defTxt = state.defaultAllRepeats == 0 and "Tag" or (tostring(state.defaultAllRepeats) .. "x")
+      miniBtn(defVal, defTxt, state.defaultAllRepeats > 0)
+      miniBtn(defPlus, "+", false)
+      miniBtn(defReset, "Reset", false)
+      -- Filas individuales por animacion
+      for row = 0, visibleRows - 1 do
+        local i = scroll + row + 1
+        local grp = state.groups[i]
+        if grp then
+          local y = headerH + 2 + row * rowH
+          local rect = Rectangle(2, y, w - 4, rowH - 2)
+          local isCustom = type(state.allRepeats[grp.name]) == "number"
+          local val = F.groupRepeatCount(grp)
+          local base = PAL.button
+          gc.color = grp.color and blendColor(base, grp.color, 0.30) or base
+          gc:fillRect(rect)
+          if grp.color then
+            gc.color = grp.color
+            gc:fillRect(Rectangle(rect.x + 1, rect.y + 1, 5, rect.height - 2))
+          end
+          gc.color = PAL.line
+          gc:strokeRect(rect)
+          local btnW = 18
+          local valW = 28
+          local plusR = Rectangle(rect.x + rect.width - btnW - 2, rect.y + 1, btnW, rect.height - 2)
+          local valR = Rectangle(plusR.x - valW - 2, rect.y + 1, valW, rect.height - 2)
+          local minusR = Rectangle(valR.x - btnW - 2, rect.y + 1, btnW, rect.height - 2)
+          popZones.rows[#popZones.rows + 1] = {grp=grp, minus=minusR, plus=plusR, rect=rect}
+          local nameMaxW = minusR.x - (rect.x + 10) - 4
+          local label = grp.name .. (isCustom and "*" or "")
+          drawText(gc, label, rect.x + 10, rect.y + 4, nameMaxW, val == 0 and PAL.dim or PAL.text)
+          miniBtn(minusR, "-", false)
+          miniBtn(valR, val == 0 and "Off" or (tostring(val) .. "x"), isCustom)
+          miniBtn(plusR, "+", false)
+        end
+      end
+    end,
+    onmouseup=function(ev)
+      if contains(ev.x, ev.y, popZones.defMinus) then
+        state.defaultAllRepeats = math.max(0, state.defaultAllRepeats - 1)
+        applyAndReload()
+        return
+      elseif contains(ev.x, ev.y, popZones.defPlus) then
+        state.defaultAllRepeats = math.min(20, state.defaultAllRepeats + 1)
+        applyAndReload()
+        return
+      elseif contains(ev.x, ev.y, popZones.defReset) then
+        state.allRepeats = {}
+        applyAndReload()
+        return
+      end
+      for _, r in ipairs(popZones.rows or {}) do
+        if contains(ev.x, ev.y, r.minus) then
+          local cur = F.groupRepeatCount(r.grp)
+          state.allRepeats[r.grp.name] = math.max(0, cur - 1)
+          applyAndReload()
+          return
+        elseif contains(ev.x, ev.y, r.plus) then
+          local cur = F.groupRepeatCount(r.grp)
+          state.allRepeats[r.grp.name] = math.min(20, cur + 1)
+          applyAndReload()
+          return
+        end
+      end
+    end,
+    onwheel=function(ev)
+      local d = (ev.deltaY or 0)
+      if d == 0 or maxScroll == 0 then return end
+      local nextScroll = math.max(0, math.min(maxScroll, scroll + (d > 0 and 1 or -1)))
+      if nextScroll ~= scroll then scroll = nextScroll; pop:repaint() end
+    end,
+    onkeydown=function(ev)
+      if ev.code == "Escape" then
+        F.closeRepeatsMenu()
+        pcall(function() ev:stopPropagation() end)
+      end
+    end,
+  }
+  repeatsMenuDlg = pop
+  local okBounds, db = pcall(function() return dlg.bounds end)
+  if okBounds and db then
+    pop:show{wait=false, autoscrollbars=false, bounds=Rectangle(db.x + 24, db.y + 72, listW + 16, listH + 34)}
+  else
+    pop:show{wait=false, autoscrollbars=false}
+  end
 end
 
 function F.fitScale(stage, image)
@@ -1566,22 +2492,35 @@ end
 function F.drawToolbar(gc,width)
   gc.color = PAL.bar
   gc:fillRect(Rectangle(0,0,width,26))
-  local x = 4
-  F.drawButton(gc,"previous","<",Rectangle(x,4,24,18)); x=x+27
-  local playing = (state.mode == MODE_POSE and state.rotationPlaying) or
-    (state.mode == MODE_PARALLEL and state.playing)
-  F.drawButton(gc,"play",playing and "Pausa" or "Play",Rectangle(x,4,53,18),playing)
-  x=x+56
-  F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+28
+  -- Izquierda: boton de modo (Paralela / Giro) + Repeticiones (en Todas) + indicador de frame
+  local modeLabel = state.mode == MODE_POSE and "Giro" or "Paralela"
+  F.drawButton(gc,"mode",modeLabel,Rectangle(4,4,58,18))
+  local navX = 66
+  if state.group and state.group.all then
+    local repLabel = state.defaultAllRepeats > 0 and (tostring(state.defaultAllRepeats) .. "x") or "Rep"
+    local repRect = Rectangle(65, 4, 42, 18)
+    state.zones.repeats = repRect
+    gc.color = (repeatsMenuDlg ~= nil) and PAL.active or PAL.button
+    gc:fillRect(repRect)
+    gc.color = PAL.line
+    gc:strokeRect(repRect)
+    local rsz = gc:measureText(repLabel)
+    gc.color = PAL.text
+    gc:fillText(repLabel, repRect.x + 5, repRect.y + math.floor((repRect.height - rsz.height) / 2))
+    drawArrow(gc, repRect.x + repRect.width - 8, repRect.y + math.floor(repRect.height / 2), repeatsMenuDlg ~= nil)
+    navX = 111
+  end
   local navigation
   if state.mode == MODE_POSE then
-    F.drawButton(gc,"prevPersp","P<",Rectangle(x,4,24,18)); x=x+26
-    F.drawButton(gc,"nextPersp","P>",Rectangle(x,4,24,18)); x=x+28
     navigation=string.format("F%d/%d",state.pose,state.maxPose)
     local current = state.rotationScenes[state.rotationIndex]
-    if current then navigation=navigation.." | "..current.perspective.name end
+    if current then
+      if state.group and state.group.all and current.groupName then
+        navigation=current.groupName.." "..navigation
+      end
+      navigation=navigation.." | "..current.perspective.name
+    end
   else
-    x=x+2
     local scene=state.scenes[state.scene]
     navigation=""
     if scene and scene.indices then
@@ -1595,15 +2534,36 @@ function F.drawToolbar(gc,width)
         end
       end
       if ordinal then navigation=string.format("F%d/%d",ordinal,total) end
+      if state.group and state.group.all and scene.groupName then
+        navigation=scene.groupName..(navigation~="" and (" "..navigation) or "")
+      end
     end
   end
-  local rx=math.max(x+5,width-130)
+  -- Derecha: Ref + Zoom
+  local rx=math.max(navX+120,width-130)
   local zx=rx+34
-  drawText(gc,navigation,x,7,rx-x-4)
   F.drawButton(gc,"refresh","Ref",Rectangle(rx,4,30,18))
   F.drawButton(gc,"zoomOut","-",Rectangle(zx,4,22,18))
   F.drawButton(gc,"zoomReset",string.format("%.2gx",state.viewScale or 1),Rectangle(zx+25,4,42,18),state.viewZoom[state.mode]~=nil)
   F.drawButton(gc,"zoomIn","+",Rectangle(zx+70,4,22,18))
+  -- Centro: controles de reproduccion (< Play/Pausa > y P< P> en Giro)
+  local ctrlW = (state.mode == MODE_POSE) and 161 or 107
+  local cx = math.floor((width - ctrlW) / 2)
+  local minCx = navX + 28
+  local maxCx = rx - ctrlW - 4
+  if maxCx < minCx then cx = navX + 4 else cx = math.max(minCx, math.min(maxCx, cx)) end
+  drawText(gc,navigation,navX,7,cx-navX-4)
+  local x = cx
+  F.drawButton(gc,"previous","<",Rectangle(x,4,24,18)); x=x+27
+  local playing = (state.mode == MODE_POSE and state.rotationPlaying) or
+    (state.mode == MODE_PARALLEL and state.playing)
+  F.drawButton(gc,"play",playing and "Pausa" or "Play",Rectangle(x,4,53,18),playing)
+  x=x+56
+  F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+28
+  if state.mode == MODE_POSE then
+    F.drawButton(gc,"prevPersp","P<",Rectangle(x,4,24,18)); x=x+26
+    F.drawButton(gc,"nextPersp","P>",Rectangle(x,4,24,18))
+  end
 end
 
 function F.onPaint(ev)
@@ -1660,8 +2620,53 @@ function F.onPaint(ev)
   drawText(gc,info,6,height-17,width-12,PAL.dim)
 end
 
+function F.hitTestParallel(mx, my)
+  if state.mode ~= MODE_PARALLEL then return nil end
+  local rect = state.previewRect
+  if not contains(mx, my, rect) or not contains(mx, my, state.stageRect) or not state.layout or not state.model then
+    return nil
+  end
+  local sx = (mx - rect.x) * state.layout.width / rect.width
+  local sy = (my - rect.y) * state.layout.height / rect.height
+  local scene = F.currentScene()
+  local perspectives = scene and (scene.perspectives or state.perspectives) or {}
+  local order = Render.depthOrder(perspectives)
+  -- Recorrer de frente hacia atras (Down primero, Up ultimo) para coincidir con el orden visual.
+  for k = #order, 1, -1 do
+    local i = order[k]
+    local pos = state.layout.positions[i]
+    local perspective = perspectives[i]
+    local b = pos and perspective and state.model:perspectiveBounds(perspective)
+    if b and sx >= pos.x + b.x and sy >= pos.y + b.y and sx < pos.x + b.x + b.width and sy < pos.y + b.y + b.height then
+      return i
+    end
+  end
+  return nil
+end
+
+function F.jumpToParallelPerspective(idx)
+  if not idx or not F.spriteAlive(state.sprite) or app.activeSprite ~= state.sprite then return end
+  local scene = F.currentScene()
+  if not scene or not scene.indices then return end
+  local perspectives = scene.perspectives or state.perspectives
+  local p = perspectives[idx]
+  local ordinal = scene.indices[idx]
+  if not p or p.absent or not ordinal or ordinal < 1 or ordinal > p.length then return end
+  local targetNum = p.from + ordinal - 1
+  if state.sprite.frames[targetNum] then
+    state.lastFrameNum = targetNum
+    pcall(function()
+      app.activeFrame = state.sprite.frames[targetNum]
+      app.refresh()
+    end)
+  end
+end
+
 function F.onMouseDown(ev)
-  if contains(ev.x,ev.y,state.zones.previous) then F.step(-1)
+  state.clickCandidate = nil
+  if contains(ev.x,ev.y,state.zones.mode) then F.switchMode(state.mode == MODE_POSE and MODE_PARALLEL or MODE_POSE)
+  elseif contains(ev.x,ev.y,state.zones.repeats) then F.openRepeatsMenu()
+  elseif contains(ev.x,ev.y,state.zones.previous) then F.step(-1)
   elseif contains(ev.x,ev.y,state.zones.next) then F.step(1)
   elseif contains(ev.x,ev.y,state.zones.prevPersp) then F.stepPerspective(-1)
   elseif contains(ev.x,ev.y,state.zones.nextPersp) then F.stepPerspective(1)
@@ -1670,11 +2675,17 @@ function F.onMouseDown(ev)
   elseif contains(ev.x,ev.y,state.zones.zoomOut) then F.zoomStep(-1)
   elseif contains(ev.x,ev.y,state.zones.zoomIn) then F.zoomStep(1)
   elseif contains(ev.x,ev.y,state.zones.zoomReset) then F.resetZoom()
-  elseif contains(ev.x,ev.y,state.stageRect) and state.previewRect and
-      (state.previewRect.width>state.stageRect.width or state.previewRect.height>state.stageRect.height) then
-    local pan=state.viewPan[state.mode]
-    state.zoomDrag={x=ev.x,y=ev.y,panX=pan.x,panY=pan.y}
-    state.hover=nil
+  elseif contains(ev.x,ev.y,state.stageRect) then
+    if state.mode == MODE_PARALLEL then
+      local hit = F.hitTestParallel(ev.x, ev.y)
+      if hit then state.clickCandidate = {x=ev.x, y=ev.y, idx=hit} end
+    end
+    if state.previewRect and
+        (state.previewRect.width>state.stageRect.width or state.previewRect.height>state.stageRect.height) then
+      local pan=state.viewPan[state.mode]
+      state.zoomDrag={x=ev.x,y=ev.y,panX=pan.x,panY=pan.y}
+      state.hover=nil
+    end
   end
 end
 
@@ -1688,27 +2699,21 @@ function F.onMouseMove(ev)
     return
   end
   if state.mode == MODE_POSE then return end
-  local rect = state.previewRect
-  local hover
-  if contains(ev.x,ev.y,rect) and contains(ev.x,ev.y,state.stageRect) and state.layout then
-    local sx = (ev.x-rect.x)*state.layout.width/rect.width
-    local sy = (ev.y-rect.y)*state.layout.height/rect.height
-    local scene=F.currentScene()
-    local perspectives=scene and (scene.perspectives or state.perspectives) or {}
-    for i,pos in ipairs(state.layout.positions) do
-      local perspective=perspectives[i]
-      local b=perspective and state.model:perspectiveBounds(perspective)
-      if b and sx>=pos.x+b.x and sy>=pos.y+b.y and sx<pos.x+b.x+b.width and sy<pos.y+b.y+b.height then
-        hover=i
-        break
-      end
-    end
-  end
+  local hover = F.hitTestParallel(ev.x, ev.y)
   if hover~=state.hover then state.hover=hover; F.repaint() end
 end
 
-function F.onMouseUp()
-  state.zoomDrag=nil
+function F.onMouseUp(ev)
+  local cand = state.clickCandidate
+  state.clickCandidate = nil
+  state.zoomDrag = nil
+  if cand and cand.idx then
+    local dx = math.abs((ev and ev.x or cand.x) - cand.x)
+    local dy = math.abs((ev and ev.y or cand.y) - cand.y)
+    if dx <= 3 and dy <= 3 then
+      F.jumpToParallelPerspective(cand.idx)
+    end
+  end
 end
 
 function F.onWheel(ev)
@@ -1716,7 +2721,7 @@ function F.onWheel(ev)
   if delta~=0 and contains(ev.x,ev.y,state.stageRect) then
     if state.mode == MODE_POSE and not state.rotationPlaying and ev.ctrlKey then
       F.stepPerspective(delta>0 and 1 or -1)
-    elseif state.altWheelFrames and ev.altKey then
+    elseif ev.altKey then
       F.step(delta>0 and 1 or -1)
     else
       F.zoomStep(delta<0 and 1 or -1,ev.x,ev.y)
@@ -1947,6 +2952,10 @@ function F.finish(capture)
   if closing then return end
   if capture then F.captureBounds() end
   closing=true
+  F.closeAnimationMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  F.closeCropMenu()
   if playbackTimer then pcall(function() playbackTimer:stop() end) end
   if boundsTimer then pcall(function() boundsTimer:stop() end) end
   F.detachSprite()
@@ -1973,50 +2982,82 @@ dlg=Dialog{
     dlg=nil
   end,
 }
-dlg:combobox{id="animation",label="Animacion",options=options,option=state.group and state.group.label or NO_GROUP,hexpand=true,onchange=F.selectAnimation}
+local headerZones = {}
 dlg:canvas{
-  id="animColor",width=18,height=16,hexpand=false,vexpand=false,
+  id="topBar", width=310, height=20, hexpand=true, vexpand=false,
   onpaint=function(ev)
-    local gc=ev.context
-    local w,h=gc.width,gc.height
-    if state.group and state.group.all and #state.groups > 0 then
-      local n=math.min(#state.groups,4)
-      local sw=math.max(1,math.floor((w-2)/n))
-      for i=1,n do
-        gc.color=state.groups[i].color or PAL.button
-        local x=1+(i-1)*sw
-        local rw=(i==n) and (w-1-x) or sw
-        gc:fillRect(Rectangle(x,1,rw,h-2))
-      end
-    else
-      gc.color=(state.group and state.group.color) or PAL.surface
-      gc:fillRect(Rectangle(1,1,w-2,h-2))
+    local gc = ev.context
+    local w, h = gc.width, gc.height
+    headerZones = {}
+    local gap = 4
+    local optW = 74
+    local animW = math.max(80, w - optW - gap)
+    local animRect = Rectangle(0, 0, animW, h)
+    local optRect = Rectangle(animW + gap, 0, w - (animW + gap), h)
+    headerZones.anim = animRect
+    headerZones.opt = optRect
+    local g = state.group
+    F.paintAnimationRow(gc, animRect,
+      g and g.label or NO_GROUP, g and g.color or nil, g and g.all == true,
+      false, false, true)
+    -- Boton Opciones con flecha pixel-art
+    local optLabel = "Opciones"
+    gc.color = state.showOptions and PAL.active or PAL.button
+    gc:fillRect(optRect)
+    gc.color = PAL.line
+    gc:strokeRect(optRect)
+    local osz = gc:measureText(optLabel)
+    gc.color = PAL.text
+    gc:fillText(optLabel, optRect.x + 6, math.floor((h - osz.height) / 2))
+    drawArrow(gc, optRect.x + optRect.width - 9, math.floor(h / 2), state.showOptions)
+  end,
+  onmouseup=function(ev)
+    if contains(ev.x, ev.y, headerZones.anim) then
+      F.openAnimationMenu()
+    elseif contains(ev.x, ev.y, headerZones.opt) then
+      F.closeAnimationMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  F.closeCropMenu()
+      F.toggleOptions()
     end
-    gc.color=PAL.line
-    gc:strokeRect(Rectangle(0,0,w,h))
+  end,
+  onwheel=function(ev)
+    local d = ev.deltaY or 0
+    if d == 0 then return end
+    if contains(ev.x, ev.y, headerZones.anim) then
+      F.stepAnimation(d > 0 and 1 or -1)
+    end
   end,
 }
-dlg:combobox{
-  id="mode",label="Modo",options={MODE_POSE,MODE_PARALLEL},option=state.mode,
-  onchange=function() F.switchMode(dlg.data.mode) end,
-}
+dlg:newrow()
 dlg:check{
-  id="mirror",label="Perspectivas",text="Completar en espejo",selected=state.mirror,
+  id="mirror",label="Opciones",text="Espejo",selected=state.mirror,
+  visible=state.showOptions,
   onclick=function() state.mirror=dlg.data.mirror; F.loadGroup(state.group,true) end,
 }
 dlg:check{
-  id="pingpong",text="Ping-pong",selected=state.rotationPingPong,
-  visible=state.mode == MODE_POSE,enabled=state.mode == MODE_POSE and not state.mirror,
+  id="pingpong",text="Ping-pong",
+  selected=(state.mode == MODE_PARALLEL) and state.parallelPingPong or state.rotationPingPong,
+  visible=state.showOptions,
+  enabled=(state.mode == MODE_PARALLEL) or (state.mode == MODE_POSE and not state.mirror),
   onclick=function()
-    if updating or state.mode ~= MODE_POSE or state.mirror then return end
-    state.rotationPingPong=dlg.data.pingpong
-    state.rotationScenes=F.makeRotationScenes()
-    state.rotationIndex,state.elapsed,state.clock=1,0,os.clock()
-    F.repaint()
+    if updating then return end
+    if state.mode == MODE_PARALLEL then
+      state.parallelPingPong = dlg.data.pingpong
+      boundsDirty = 2
+      F.loadGroup(state.group, true)
+    elseif not state.mirror then
+      state.rotationPingPong = dlg.data.pingpong
+      state.rotationScenes = F.makeRotationScenes()
+      state.rotationIndex, state.elapsed, state.clock = 1, 0, os.clock()
+      boundsDirty = 2
+      F.repaint()
+    end
   end,
 }
 dlg:check{
-  id="fixedCenter", text="Centro fijo", visible=state.mode == MODE_PARALLEL,
+  id="fixedCenter", text="Centro fijo", visible=state.showOptions and state.mode == MODE_PARALLEL,
   selected=state.fixedCenter, enabled=not (state.group and state.group.all),
   onclick=function()
     if updating or (state.group and state.group.all) then return end
@@ -2024,41 +3065,253 @@ dlg:check{
     F.loadGroup(state.group,true)
   end,
 }
-dlg:color{id="background",label="Fondo",color=state.background,onchange=function() state.background=dlg.data.background; F.repaint() end}
-dlg:check{id="transparent",text="Transparente",selected=state.transparent,onclick=function() state.transparent=dlg.data.transparent; F.repaint() end}
-dlg:check{
-  id="altWheelFrames",text="Alt+rueda: frames",selected=state.altWheelFrames,
-  onclick=function() state.altWheelFrames=dlg.data.altWheelFrames; boundsDirty=2 end,
+dlg:check{id="transparent",text="Transparente",selected=state.transparent,visible=state.showOptions,onclick=function() state.transparent=dlg.data.transparent; F.repaint() end}
+local actionZones = {}
+dlg:canvas{
+  id="optionsActions", width=310, height=20, visible=state.showOptions, hexpand=true, vexpand=false,
+  onpaint=function(ev)
+    local gc = ev.context
+    local w, h = gc.width, gc.height
+    actionZones = {}
+    local gap = 4
+    local bgW = 54
+    local refW = 56
+    local refDropW = 14
+    local marginW = 48
+    local rem = math.max(70, w - bgW - refW - refDropW - marginW - gap * 4)
+    local gifW = math.floor(rem * 0.48)
+    local sheetW = rem - gifW
+    local gifRect = Rectangle(0, 0, gifW, h)
+    local sheetRect = Rectangle(gifW + gap, 0, sheetW, h)
+    local bgRect = Rectangle(sheetRect.x + sheetRect.width + gap, 0, bgW, h)
+    local refX = bgRect.x + bgRect.width + gap
+    local refRect = Rectangle(refX, 0, refW, h)
+    local refDropRect = Rectangle(refX + refW, 0, refDropW, h)
+    local marginX = refDropRect.x + refDropRect.width + gap
+    local marginRect = Rectangle(marginX, 0, w - marginX, h)
+    actionZones.gif = gifRect
+    actionZones.sheet = sheetRect
+    actionZones.bg = bgRect
+    actionZones.ref = refRect
+    actionZones.refDrop = refDropRect
+    actionZones.margin = marginRect
+    local canExport = state.model ~= nil and #state.scenes > 0
+    local function drawActBtn(rect, text, enabled, active)
+      gc.color = active and PAL.active or (enabled and PAL.button or PAL.surface)
+      gc:fillRect(rect)
+      gc.color = PAL.line
+      gc:strokeRect(rect)
+      local sz = gc:measureText(text)
+      gc.color = enabled and PAL.text or PAL.dim
+      gc:fillText(text, rect.x + math.floor((rect.width - sz.width) / 2), math.floor((h - sz.height) / 2))
+    end
+    drawActBtn(gifRect, gifRect.width >= 78 and "Exportar GIF" or "GIF", canExport, false)
+    drawActBtn(sheetRect, sheetRect.width >= 88 and "Exportar Sheet" or "Sheet", canExport, false)
+    -- Boton compacto de color de Fondo
+    gc.color = PAL.button
+    gc:fillRect(bgRect)
+    gc.color = PAL.line
+    gc:strokeRect(bgRect)
+    local sw = Rectangle(bgRect.x + 4, bgRect.y + 4, 10, h - 8)
+    gc.color = state.background
+    gc:fillRect(sw)
+    gc.color = PAL.line
+    gc:strokeRect(sw)
+    local fsz = gc:measureText("Fondo")
+    gc.color = PAL.text
+    gc:fillText("Fondo", sw.x + sw.width + 4, math.floor((h - fsz.height) / 2))
+    -- Casilla/boton compacto de Reflejo + desplegable de opacidad (5%-95%)
+    gc.color = state.reflection and PAL.active or PAL.button
+    gc:fillRect(refRect)
+    gc.color = PAL.line
+    gc:strokeRect(refRect)
+    local cb = Rectangle(refRect.x + 4, refRect.y + 5, 8, h - 10)
+    gc.color = state.reflection and PAL.text or PAL.surface
+    gc:fillRect(cb)
+    gc.color = PAL.line
+    gc:strokeRect(cb)
+    local rsz = gc:measureText("Reflejo")
+    gc.color = PAL.text
+    gc:fillText("Reflejo", cb.x + cb.width + 3, math.floor((h - rsz.height) / 2))
+    -- Flecha desplegable para opacidad del reflejo
+    gc.color = reflectionMenuDlg and PAL.active or PAL.button
+    gc:fillRect(refDropRect)
+    gc.color = PAL.line
+    gc:strokeRect(refDropRect)
+    drawArrow(gc, refDropRect.x + math.floor(refDropRect.width / 2), math.floor(h / 2), reflectionMenuDlg ~= nil)
+    -- Boton compacto de Margen
+    local hasCrop = (state.crop.l ~= 0 or state.crop.r ~= 0 or state.crop.t ~= 0 or state.crop.b ~= 0)
+    drawActBtn(marginRect, "Margen", true, cropMenuDlg ~= nil or hasCrop)
+  end,
+  onmouseup=function(ev)
+    local canExport = state.model ~= nil and #state.scenes > 0
+    if canExport and contains(ev.x, ev.y, actionZones.gif) then
+      F.exportGif()
+    elseif canExport and contains(ev.x, ev.y, actionZones.sheet) then
+      F.exportSpritesheet()
+    elseif contains(ev.x, ev.y, actionZones.bg) then
+      F.pickBackgroundColor()
+    elseif contains(ev.x, ev.y, actionZones.ref) then
+      state.reflection = not state.reflection
+      boundsDirty = 2
+      F.updateRingLayout()
+    elseif contains(ev.x, ev.y, actionZones.refDrop) then
+      F.openReflectionMenu()
+    elseif contains(ev.x, ev.y, actionZones.margin) then
+      F.openCropMenu()
+    end
+  end,
+  onwheel=function(ev)
+    local d = ev.deltaY or 0
+    if d ~= 0 and (contains(ev.x, ev.y, actionZones.ref) or contains(ev.x, ev.y, actionZones.refDrop)) then
+      local step = d < 0 and 5 or -5
+      state.reflectionOpacity = math.max(5, math.min(95, state.reflectionOpacity + step))
+      if not state.reflection then
+        state.reflection = true
+        F.updateRingLayout()
+      else
+        F.repaint()
+      end
+      boundsDirty = 2
+    end
+  end,
 }
-dlg:button{id="export",text="Exportar GIF",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportGif}
-dlg:button{id="exportSheet",text="Exportar Spritesheet",enabled=state.model~=nil and #state.scenes>0,onclick=F.exportSpritesheet}
+local activeEditorCommit = nil
+local function addSliderRow(opts)
+  local boxW, gap = 46, 4
+  local dragging, editing, editBuf, replaceOnType = false, false, "", false
+  local lastW = 220
+  local function commitEdit()
+    if not editing then return end
+    editing = false
+    if activeEditorCommit == commitEdit then activeEditorCommit = nil end
+    local v = tonumber(editBuf)
+    if v then
+      v = math.max(opts.inputMin, math.min(opts.inputMax, math.floor(v + 0.5)))
+      opts.set(v)
+    end
+    F.repaint()
+  end
+  local function valueFromX(x)
+    local sliderW = math.max(10, lastW - boxW - gap)
+    local t = math.max(0, math.min(1, x / sliderW))
+    return math.floor(opts.min + t * (opts.max - opts.min) + 0.5)
+  end
+  dlg:canvas{
+    id=opts.id, label=opts.label, width=220, height=18,
+    visible=opts.visible, hexpand=true, vexpand=false, focus=true,
+    onpaint=function(ev)
+      local gc = ev.context
+      local w, h = gc.width, gc.height
+      lastW = w
+      local sliderW = math.max(10, w - boxW - gap)
+      local boxX = sliderW + gap
+      local val = opts.get()
+      -- Barra deslizable (izquierda)
+      gc.color = PAL.surface
+      gc:fillRect(Rectangle(0, 0, sliderW, h))
+      local t = math.max(0, math.min(1, (val - opts.min) / math.max(1, opts.max - opts.min)))
+      local fillW = math.floor((sliderW - 2) * t + 0.5)
+      if fillW > 0 then
+        gc.color = dragging and PAL.active or PAL.button
+        gc:fillRect(Rectangle(1, 1, fillW, h - 2))
+      end
+      gc.color = PAL.line
+      gc:strokeRect(Rectangle(0, 0, sliderW, h))
+      -- Caja numerica compacta (derecha)
+      gc.color = Color{r=26, g=26, b=26}
+      gc:fillRect(Rectangle(boxX, 0, boxW, h))
+      gc.color = editing and PAL.active or PAL.line
+      gc:strokeRect(Rectangle(boxX, 0, boxW, h))
+      local txt = editing and (editBuf .. "|") or tostring(val)
+      local sz = gc:measureText(txt)
+      gc.color = PAL.text
+      gc:fillText(txt, boxX + math.max(3, math.floor((boxW - sz.width) / 2)), math.floor((h - sz.height) / 2))
+    end,
+    onmousedown=function(ev)
+      if activeEditorCommit and activeEditorCommit ~= commitEdit then activeEditorCommit() end
+      local sliderW = math.max(10, lastW - boxW - gap)
+      if ev.x >= sliderW + gap then
+        editing = true
+        editBuf = tostring(opts.get())
+        replaceOnType = true
+        activeEditorCommit = commitEdit
+        F.repaint()
+      else
+        if editing then commitEdit() end
+        dragging = true
+        opts.set(valueFromX(ev.x))
+        F.repaint()
+      end
+    end,
+    onmousemove=function(ev)
+      if dragging then
+        opts.set(valueFromX(ev.x))
+        F.repaint()
+      end
+    end,
+    onmouseup=function()
+      dragging = false
+    end,
+    onwheel=function(ev)
+      if editing then commitEdit() end
+      local d = (ev.deltaY or 0) < 0 and 1 or -1
+      local step = ev.shiftKey and 1 or 5
+      local v = math.max(opts.inputMin, math.min(opts.inputMax, opts.get() + d * step))
+      opts.set(v)
+      F.repaint()
+    end,
+    onkeydown=function(ev)
+      if not editing then return end
+      if ev.code == "Enter" or ev.code == "NumpadEnter" then
+        commitEdit()
+      elseif ev.code == "Escape" then
+        editing = false
+        if activeEditorCommit == commitEdit then activeEditorCommit = nil end
+        F.repaint()
+      elseif ev.code == "Backspace" then
+        if replaceOnType then editBuf = "" else editBuf = editBuf:sub(1, -2) end
+        replaceOnType = false
+        F.repaint()
+      else
+        local digit = ev.code and (ev.code:match("^Digit(%d)$") or ev.code:match("^Numpad(%d)$"))
+        if not digit and type(ev.key) == "string" and ev.key:match("^%d$") then digit = ev.key end
+        if digit then
+          if replaceOnType then
+            editBuf = digit
+            replaceOnType = false
+          elseif #editBuf < 4 then
+            editBuf = editBuf .. digit
+          end
+          F.repaint()
+        else
+          return
+        end
+      end
+      pcall(function() ev:stopPropagation() end)
+    end,
+  }
+end
+
+addSliderRow{
+  id="speedSlider", label="Velocidad %", min=20, max=400, inputMin=10, inputMax=1000,
+  visible=state.showOptions,
+  get=function() return state.speed end,
+  set=function(v) state.speed = v; boundsDirty = 2 end,
+}
+addSliderRow{
+  id="spacingSlider", label="Separacion %", min=40, max=130, inputMin=20, inputMax=300,
+  visible=state.showOptions and state.mode == MODE_PARALLEL,
+  get=function() return state.ringSpacing end,
+  set=function(v) state.ringSpacing = v; F.updateRingLayout(); boundsDirty = 2 end,
+}
+addSliderRow{
+  id="roundnessSlider", label="Redondez %", min=0, max=100, inputMin=0, inputMax=100,
+  visible=state.showOptions and state.mode == MODE_PARALLEL,
+  get=function() return state.ringRoundness end,
+  set=function(v) state.ringRoundness = v; F.updateRingLayout(); boundsDirty = 2 end,
+}
 dlg:newrow()
-dlg:slider{
-  id="speedSlider", label="Velocidad %", min=20, max=400,
-  value=math.max(20, math.min(400, state.speed)),
-  onchange=function()
-    if updating then return end
-    local v = tonumber(dlg.data.speedSlider) or 100
-    state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
-    updating = true
-    dlg:modify{id="speedInput", text=tostring(state.speed)}
-    updating = false
-    boundsDirty = 2
-  end,
-}
-dlg:number{
-  id="speedInput", text=tostring(state.speed), decimals=0,
-  onchange=function()
-    if updating then return end
-    local v = tonumber(dlg.data.speedInput)
-    if not v or v <= 0 then return end
-    state.speed = math.max(10, math.min(1000, math.floor(v + 0.5)))
-    updating = true
-    dlg:modify{id="speedSlider", value=math.max(20, math.min(400, state.speed))}
-    updating = false
-    boundsDirty = 2
-  end,
-}
 dlg:newrow()
 dlg:canvas{
   id="preview",width=math.max(310,lastBounds.width-16),

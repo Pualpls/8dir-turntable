@@ -44,9 +44,9 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 👉 **Únete aquí:** https://discord.gg/8zXN2X75T
 
 
-## Actualizaciones (`v1.3.0`)
+## Actualizaciones (`v1.4.0`)
 
-Novedades: nuevo botón `Exportar Spritesheet` (PNG con fondo transparente, 1 fila por perspectiva y casilla opcional `Completar en espejo`); ubicación por defecto en el Escritorio tanto para GIF como para Spritesheet; muestra del color de la etiqueta junto al selector de animación; barra de velocidad ampliada de 20% a 400%.
+Novedades: **interfaz compacta plegable** (`Opciones`) con tamaño de ventana fijo; selector de animaciones con **color real de cada etiqueta** y menú desplegable no modal; barras compactas con caja numérica editable para **Velocidad (20–400%)**, **Separación (40–130%)**, **Redondez (0–100%)** y **Margen (Todas / Izq / Der / Arr / Abj)**; **Reflejo** vertical en el suelo con opacidad ajustable (5–95%); **orden de profundidad** hacia la cámara (`Down` al frente) y clic directo sobre cualquier perspectiva para saltar a ese frame; **Ping-pong** también en modo paralelo; **repeticiones configurables** en `Todas` (por defecto e individuales) y zoom `1.5x`.
 
 
 Para enterarte automáticamente cuando salga una nueva versión sin que el script ejecute comandos externos, haz clic en **`Watch` → `Custom` → marca `Releases`** en la parte superior de este repositorio.
@@ -93,9 +93,9 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Hierarchical tag tree navigator with inline expand, drill-down and quick frame jump for Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Pyxel Edit-style cropped tag-grid editor, interactive visual X/Y cropper with zoom, drawing/selection tools & real-time playback for Aseprite 1.3+.
 
-## Updates (`v1.3.0`)
+## Updates (`v1.4.0`)
 
-What's new: new `Exportar Spritesheet` button (transparent PNG, 1 row per perspective, optional `Completar en espejo` checkbox); default Desktop export folder for both GIF and Spritesheet; tag color swatch next to the animation selector; speed slider expanded to 20–400%.
+What's new: **collapsible compact UI** (`Opciones`) with locked window size; **tag-colored animation picker** with non-modal dropdown; compact sliders with inline editable numeric boxes for **Speed (20–400%)**, **Spacing (40–130%)**, **Roundness (0–100%)**, and **Margin (All / L / R / T / B)**; ground **Reflection** toggle with adjustable opacity (5–95%); camera **depth sorting** (`Down` in front) and click-to-jump on any perspective; **Ping-pong** in parallel mode; **configurable repeats** in `Todas` (default & per-animation); and `1.5x` zoom.
 
 
 To get notified automatically when a new version is released without the script running external commands, click **`Watch` → `Custom` → check `Releases`** at the top of this repository.
