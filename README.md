@@ -44,9 +44,9 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 👉 **Únete aquí:** https://discord.gg/8zXN2X75T
 
 
-## Actualizaciones (`v1.4.2`)
+## Actualizaciones (`v1.4.3`)
 
-Novedades: corregida la casilla `Ping-pong` en modo `Animacion paralela`; además de clic directo en modo `Giro`, interfaz compacta plegable (`Opciones`) con tamaño de ventana fijo, selector con color de etiqueta, sliders con caja numérica (`Velocidad`, `Separación`, `Redondez`, `Margen`), `Reflejo` con opacidad (5–95%), orden de profundidad (`Down` al frente), repeticiones configurables en `Todas` y zoom `1.5x`.
+Novedades: soporte para **subetiquetas internas** dentro de cada perspectiva (respeta su dirección y `Repetir` sin entrar en conflicto con las perspectivas); eliminada la barra de estado inferior para dar más alto a la vista previa; además de `Ping-pong` paralelo, clic directo en modo `Giro`, interfaz compacta plegable (`Opciones`), selector con color de etiqueta, sliders con caja numérica (`Velocidad`, `Separación`, `Redondez`, `Margen`), `Reflejo` con opacidad (5–95%), orden de profundidad (`Down` al frente), repeticiones configurables en `Todas` y zoom `1.5x`.
 
 
 Para enterarte automáticamente cuando salga una nueva versión sin que el script ejecute comandos externos, haz clic en **`Watch` → `Custom` → marca `Releases`** en la parte superior de este repositorio.
@@ -93,9 +93,9 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Hierarchical tag tree navigator with inline expand, drill-down and quick frame jump for Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Pyxel Edit-style cropped tag-grid editor, interactive visual X/Y cropper with zoom, drawing/selection tools & real-time playback for Aseprite 1.3+.
 
-## Updates (`v1.4.2`)
+## Updates (`v1.4.3`)
 
-What's new: fixed the `Ping-pong` checkbox in `Animacion paralela` mode; plus click-to-jump in `Giro` mode, collapsible compact UI (`Opciones`) with locked window size, tag-colored picker, inline numeric sliders (`Speed`, `Spacing`, `Roundness`, `Margin`), ground `Reflection` with opacity (5–95%), camera depth sorting (`Down` in front), configurable repeats in `Todas`, and `1.5x` zoom.
+What's new: support for **nested inner sub-tags** inside each perspective (honors their direction and `Repeats` without conflicting with perspective detection); removed the bottom status bar for more vertical preview space; plus parallel `Ping-pong`, click-to-jump in `Giro` mode, collapsible compact UI (`Opciones`), tag-colored picker, inline numeric sliders (`Speed`, `Spacing`, `Roundness`, `Margin`), ground `Reflection` with opacity (5–95%), camera depth sorting (`Down` in front), configurable repeats in `Todas`, and `1.5x` zoom.
 
 
 To get notified automatically when a new version is released without the script running external commands, click **`Watch` → `Custom` → check `Releases`** at the top of this repository.

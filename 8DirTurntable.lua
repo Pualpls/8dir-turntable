@@ -145,6 +145,7 @@ function M.buildGroups(spr)
       local perspectives = {}
       local recognized = 0
       local hasNestedDirectionGroups = false
+      local nodeIsDirection = M.directionOf(node.name, node.parent and node.parent.name or nil) ~= nil
 
       for _, child in ipairs(node.children) do
         local direction = M.directionOf(child.name, node.name)
@@ -153,22 +154,37 @@ function M.buildGroups(spr)
         if not direction and childGroupHasDirections(child) then
           hasNestedDirectionGroups = true
         else
-          -- Los scripts existentes usan el rango interno si una direccion
-          -- contiene una sola animacion, por ejemplo Up / U-Walk.
+          -- Solo adopta un unico hijo como rango si cubre exactamente el mismo
+          -- tramo y no es una subetiqueta de repeticion interna.
           local range = child
-          if #child.children == 1 then
+          local subtags = {}
+          if #child.children == 1
+              and child.children[1].from == child.from
+              and child.children[1].to == child.to
+              and (child.children[1].repeats or 0) == 0
+              and not direction then
             range = child.children[1]
-            direction = direction or M.directionOf(range.name, node.name)
+            direction = M.directionOf(range.name, node.name)
+          elseif #child.children >= 1 then
+            for _, sub in ipairs(child.children) do
+              subtags[#subtags + 1] = {
+                name = sub.name, from = sub.from, to = sub.to,
+                length = sub.length, aniDir = sub.aniDir, repeats = sub.repeats or 0,
+              }
+            end
           end
           if direction then recognized = recognized + 1 end
           perspectives[#perspectives + 1] = {
             name = child.name, from = range.from, to = range.to,
             length = range.length, direction = direction, aniDir = range.aniDir,
+            subtags = #subtags > 0 and subtags or nil,
           }
         end
       end
 
-      if #perspectives >= 2 and (recognized > 0 or not hasNestedDirectionGroups) then
+      -- Si este nodo ya es una perspectiva (ej. Down) y sus hijos no son direcciones,
+      -- son subetiquetas internas de repeticion, no un grupo de animacion aparte.
+      if #perspectives >= 2 and (recognized > 0 or (not hasNestedDirectionGroups and not nodeIsDirection)) then
         local base = nodePath(node) .. " [" .. node.from .. "-" .. node.to .. "]"
         labelCounts[base] = (labelCounts[base] or 0) + 1
         local label = base
@@ -211,7 +227,7 @@ function M.makePerspectives(group, mirrorEnabled)
         result[#result + 1] = {
           name = directionNames[target], from = source.from, to = source.to,
           length = source.length, direction = target, mirrored = true,
-          sourceName = source.name, aniDir = source.aniDir,
+          sourceName = source.name, aniDir = source.aniDir, subtags = source.subtags,
         }
         counts[target] = 1
       end
@@ -1039,18 +1055,62 @@ function F.frameDuration(perspective, ordinal)
   return math.max(1, math.floor(seconds * 1000 + 0.5))
 end
 
+local function rangeOrder(firstOrd, lastOrd, aniDir, forcePing)
+  local seq = {}
+  local backwards = aniDir == AniDir.REVERSE or
+    (AniDir.PING_PONG_REVERSE ~= nil and aniDir == AniDir.PING_PONG_REVERSE)
+  local ping = forcePing or aniDir == AniDir.PING_PONG or
+    (AniDir.PING_PONG_REVERSE ~= nil and aniDir == AniDir.PING_PONG_REVERSE)
+  if backwards then
+    for i = lastOrd, firstOrd, -1 do seq[#seq + 1] = i end
+    if ping then for i = firstOrd + 1, lastOrd - 1 do seq[#seq + 1] = i end end
+  else
+    for i = firstOrd, lastOrd do seq[#seq + 1] = i end
+    if ping then for i = lastOrd - 1, firstOrd + 1, -1 do seq[#seq + 1] = i end end
+  end
+  return seq
+end
+
 function F.frameOrder(p)
-  local order = {}
+  if not p or p.length <= 0 then return {} end
+  if not p.subtags or #p.subtags == 0 then
+    return rangeOrder(1, p.length, p.aniDir, state.parallelPingPong)
+  end
+  -- Reproduce la perspectiva respetando subetiquetas internas (su direccion y repeticiones).
+  local base = {}
+  local subIdx = 1
+  local ord = 1
+  while ord <= p.length do
+    while subIdx <= #p.subtags and (p.subtags[subIdx].to - p.from + 1) < ord do
+      subIdx = subIdx + 1
+    end
+    local sub = p.subtags[subIdx]
+    local subStart = sub and math.max(1, sub.from - p.from + 1) or nil
+    local subEnd = sub and math.min(p.length, sub.to - p.from + 1) or nil
+    if sub and subStart == ord and subEnd >= subStart then
+      local subSeq = rangeOrder(subStart, subEnd, sub.aniDir, false)
+      local reps = (sub.repeats and sub.repeats > 0) and math.min(sub.repeats, 50) or 1
+      for _ = 1, reps do
+        for _, v in ipairs(subSeq) do base[#base + 1] = v end
+      end
+      ord = subEnd + 1
+      subIdx = subIdx + 1
+    else
+      base[#base + 1] = ord
+      ord = ord + 1
+    end
+  end
   local backwards = p.aniDir == AniDir.REVERSE or
     (AniDir.PING_PONG_REVERSE ~= nil and p.aniDir == AniDir.PING_PONG_REVERSE)
   local ping = state.parallelPingPong or p.aniDir == AniDir.PING_PONG or
     (AniDir.PING_PONG_REVERSE ~= nil and p.aniDir == AniDir.PING_PONG_REVERSE)
+  local order = {}
   if backwards then
-    for i = p.length, 1, -1 do order[#order+1] = i end
-    if ping then for i = 2, p.length-1 do order[#order+1] = i end end
+    for i = #base, 1, -1 do order[#order + 1] = base[i] end
+    if ping then for i = 2, #base - 1 do order[#order + 1] = base[i] end end
   else
-    for i = 1, p.length do order[#order+1] = i end
-    if ping then for i = p.length-1, 2, -1 do order[#order+1] = i end end
+    for i = 1, #base do order[#order + 1] = base[i] end
+    if ping then for i = #base - 1, 2, -1 do order[#order + 1] = base[i] end end
   end
   return order
 end
@@ -2450,8 +2510,8 @@ function F.resetZoom()
 end
 
 function F.drawPreview(gc, image, width, height)
-  if width<=16 or height<=58 then return end
-  local stage=Rectangle(8,30,width-16,height-58)
+  if width<=16 or height<=36 then return end
+  local stage=Rectangle(8,30,width-16,height-34)
   local scale=state.viewZoom[state.mode] or F.fitScale(stage,image)
   local rect=F.previewBounds(stage,image.width,image.height,scale)
   state.stageRect,state.previewRect,state.viewScale=stage,rect,scale
@@ -2587,39 +2647,6 @@ function F.onPaint(ev)
   end
   F.drawPreview(gc,F.sceneImage(scene,true),width,height)
   F.drawToolbar(gc,width)
-
-  local info
-  if scene.perspective then
-    local p = scene.perspective
-    info = p.name..(p.mirrored and " (espejo)" or "")..
-      (scene.ordinal and string.format(" | F%d/%d",scene.ordinal,p.length) or " | Sin frame")
-  else
-    local originals, mirrored, missing, unknown=0,0,0,0
-    local perspectives = scene.perspectives or state.perspectives
-    for i,p in ipairs(perspectives) do
-      if not p.absent then
-        if p.mirrored then mirrored=mirrored+1 else originals=originals+1 end
-        if not p.direction then unknown=unknown+1 end
-      end
-      if not scene.indices[i] then missing=missing+1 end
-    end
-    info=string.format("%d originales",originals)
-    if mirrored>0 then info=info..string.format(" + %d espejo",mirrored) end
-    if missing>0 then info=info..string.format(" | %d sin frame",missing) end
-    if unknown>0 then info=info..string.format(" | %d sin direccion conocida",unknown) end
-    if state.hover then
-      local p=perspectives[state.hover]
-      if p then
-        local ordinal=scene.indices[state.hover]
-        info=p.name..(p.mirrored and " (espejo)" or "")..
-          (ordinal and string.format(" | F%d/%d",ordinal,p.length) or " | Sin frame")
-      end
-    elseif state.warning then
-      info=info.." | "..state.warning
-    end
-  end
-  if state.group and state.group.all and scene.groupName then info=scene.groupName.." | "..info end
-  drawText(gc,info,6,height-17,width-12,PAL.dim)
 end
 
 function F.hitTestParallel(mx, my)
