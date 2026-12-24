@@ -1210,11 +1210,13 @@ function F.updateWidgets(preserveBounds)
   local isPose = state.mode == MODE_POSE
   local isPar = state.mode == MODE_PARALLEL
   local all = state.group and state.group.all
+  local ppSelected = state.rotationPingPong
+  if isPar then ppSelected = state.parallelPingPong end
   dlg:modify{id="mirror", visible=show}
   dlg:modify{
     id="pingpong", visible=show,
     enabled=isPar or (isPose and not state.mirror),
-    selected=isPar and state.parallelPingPong or state.rotationPingPong,
+    selected=ppSelected,
   }
   dlg:modify{id="fixedCenter", visible=show and isPar,
     enabled=not all, selected=all or state.fixedCenter}
@@ -3058,9 +3060,11 @@ dlg:check{
   visible=state.showOptions,
   onclick=function() state.mirror=dlg.data.mirror; F.loadGroup(state.group,true) end,
 }
+local initPingPong = state.rotationPingPong
+if state.mode == MODE_PARALLEL then initPingPong = state.parallelPingPong end
 dlg:check{
   id="pingpong",text="Ping-pong",
-  selected=(state.mode == MODE_PARALLEL) and state.parallelPingPong or state.rotationPingPong,
+  selected=initPingPong,
   visible=state.showOptions,
   enabled=(state.mode == MODE_PARALLEL) or (state.mode == MODE_POSE and not state.mirror),
   onclick=function()
