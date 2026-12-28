@@ -36,6 +36,7 @@ Comparador de perspectivas en **8 direcciones**, **giro de pose por índice de f
 - **[paperdoll-browser](https://github.com/Pualpls/paperdoll-browser)** — Navegador jerárquico de prendas, cabello y capas con miniaturas en vivo para Aseprite 1.3+.
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Navegador en árbol de Tags anidados con despliegue inline y salto rápido de frames para Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Editor en cuadrícula por Tags estilo Pyxel Edit, recorte visual X/Y con zoom, herramientas de dibujo/selección y playback en vivo para Aseprite 1.3+.
+- **[color-ramps](https://github.com/Pualpls/color-ramps)** — Generador unificado de rampas de color (`Shade`, `Light`, `Sat`, `Hue`, `Puente OKLab`) + Mapa de Paleta conectado e interactivo para Aseprite 1.3+.
 
 ## Comunidad Latina de Pixel Art (Discord)
 
@@ -92,6 +93,7 @@ Para enterarte automáticamente cuando salga una nueva versión sin que el scrip
 - **[paperdoll-browser](https://github.com/Pualpls/paperdoll-browser)** — Hierarchical outfit, hair & layer browser with live thumbnails and slot exclusivity for Aseprite 1.3+.
 - **[tag-navigator](https://github.com/Pualpls/tag-navigator)** — Hierarchical tag tree navigator with inline expand, drill-down and quick frame jump for Aseprite 1.3+.
 - **[sheet-grid-editor](https://github.com/Pualpls/sheet-grid-editor)** — Pyxel Edit-style cropped tag-grid editor, interactive visual X/Y cropper with zoom, drawing/selection tools & real-time playback for Aseprite 1.3+.
+- **[color-ramps](https://github.com/Pualpls/color-ramps)** — Unified pixel-art color ramp generator (`Shade`, `Light`, `Sat`, `Hue`, `OKLab Bridge`) + interactive connected Palette Map for Aseprite 1.3+.
 
 ## Updates (`v1.4.3`)
 
