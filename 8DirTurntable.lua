@@ -871,6 +871,53 @@ function Export.gif(filename, scenes, render)
 end
 
 --------------------------------------------------------------------------------
+-- Idioma compartido entre scripts de GoblinD (ES / EN)
+--------------------------------------------------------------------------------
+local LANG_FILE = (app.fs and app.fs.userConfigPath and app.fs.joinPath)
+  and app.fs.joinPath(app.fs.userConfigPath, "goblind_lang.txt") or nil
+
+local function readSharedLang()
+  if not LANG_FILE then return "es" end
+  local ok, f = pcall(io.open, LANG_FILE, "r")
+  if ok and f then
+    local txt = (f:read("*a") or ""):lower()
+    f:close()
+    if txt:find("en", 1, true) then return "en" end
+    if txt:find("es", 1, true) then return "es" end
+  end
+  return nil
+end
+
+local function writeSharedLang(code)
+  local v = (code == "en") and "en" or "es"
+  if LANG_FILE then
+    pcall(function()
+      local f = io.open(LANG_FILE, "w")
+      if f then f:write(v); f:close() end
+    end)
+  end
+  return v
+end
+
+local LANG = readSharedLang()
+if not LANG then
+  local chosen = "es"
+  local ld = Dialog{ title="Language / Idioma" }
+  ld:label{ text="Choose your language / Elige tu idioma:" }
+  ld:newrow()
+  ld:button{ text="English", onclick=function() chosen = "en"; ld:close() end }
+  ld:button{ text="Espanol", onclick=function() chosen = "es"; ld:close() end }
+  ld:newrow()
+  ld:label{ text="by GoblinD" }
+  ld:show()
+  LANG = writeSharedLang(chosen)
+end
+
+local function tr(es, en)
+  return (LANG == "en") and en or es
+end
+
+--------------------------------------------------------------------------------
 -- Ventana, reproducción y exportación de poses en círculo
 --------------------------------------------------------------------------------
 local F = {}
@@ -878,8 +925,8 @@ local PREF_KEY = "comparador_perspectivas"
 local MODE_POSE = "Giro de pose"
 local ROTATION_INTERVAL = 0.15
 local MODE_PARALLEL = "Animacion paralela"
-local NO_GROUP = "(Sin grupos de perspectivas)"
-local ALL_GROUP = {key="__all_animations__", name="Todas", label="Todas", all=true}
+local NO_GROUP = tr("(Sin grupos de perspectivas)", "(No perspective groups)")
+local ALL_GROUP = {key="__all_animations__", name=tr("Todas", "All"), label=tr("Todas", "All"), all=true}
 
 -- El mismo comando permite cerrar la ventana, como en los otros scripts.
 if _G.__COMPARADOR_PERSPECTIVAS_DLG then
@@ -891,7 +938,7 @@ if _G.__COMPARADOR_PERSPECTIVAS_DLG then
   return
 end
 if not app.activeSprite then
-  return app.alert("Abre un sprite con tags de animacion y subtags de perspectiva.")
+  return app.alert(tr("Abre un sprite con tags de animacion y subtags de perspectiva.", "Open a sprite with animation tags and perspective subtags."))
 end
 
 local function plainTable(value)
@@ -1272,19 +1319,20 @@ function F.updateWidgets(preserveBounds)
   local all = state.group and state.group.all
   local ppSelected = state.rotationPingPong
   if isPar then ppSelected = state.parallelPingPong end
-  dlg:modify{id="mirror", visible=show}
+  dlg:modify{id="mirror", visible=show, label=tr("Opciones", "Options"), text=tr("Espejo", "Mirror")}
   dlg:modify{
     id="pingpong", visible=show,
     enabled=isPar or (isPose and not state.mirror),
     selected=ppSelected,
   }
-  dlg:modify{id="fixedCenter", visible=show and isPar,
+  dlg:modify{id="fixedCenter", visible=show and isPar, text=tr("Centro fijo", "Fixed center"),
     enabled=not all, selected=all or state.fixedCenter}
-  dlg:modify{id="transparent", visible=show}
+  dlg:modify{id="transparent", visible=show, text=tr("Transparente", "Transparent")}
   dlg:modify{id="optionsActions", visible=show}
-  dlg:modify{id="speedSlider", visible=show}
-  dlg:modify{id="spacingSlider", visible=show and isPar}
-  dlg:modify{id="roundnessSlider", visible=show and isPar}
+  dlg:modify{id="speedSlider", visible=show, label=tr("Velocidad %", "Speed %")}
+  dlg:modify{id="spacingSlider", visible=show and isPar, label=tr("Separacion %", "Spacing %")}
+  dlg:modify{id="roundnessSlider", visible=show and isPar, label=tr("Redondez %", "Roundness %")}
+  dlg:modify{id="optionsFooter", visible=show}
   updating = false
   if keepBounds then
     pcall(function() dlg.bounds = keepBounds end)
@@ -1315,7 +1363,7 @@ function F.openCropMenu()
     return 0
   end
   pop = Dialog{
-    title="Margen (px)",
+    title=tr("Margen (px)", "Margin (px)"),
     onclose=function()
       if activeCropCommit then activeCropCommit() end
       if cropMenuDlg == pop then cropMenuDlg = nil end
@@ -1466,7 +1514,7 @@ function F.openCropMenu()
       pop:repaint()
     end,
   }
-  pop:button{id="done", text="Listo", onclick=function() if activeCropCommit then activeCropCommit() end; F.savePrefs(); F.closeCropMenu() end}
+  pop:button{id="done", text=tr("Listo", "Done"), onclick=function() if activeCropCommit then activeCropCommit() end; F.savePrefs(); F.closeCropMenu() end}
   cropMenuDlg = pop
   local okBounds, db = pcall(function() return dlg.bounds end)
   if okBounds and db then
@@ -1493,14 +1541,14 @@ function F.openReflectionMenu()
   end
   local pop
   pop = Dialog{
-    title="Opacidad del reflejo",
+    title=tr("Opacidad del reflejo", "Reflection opacity"),
     onclose=function()
       if reflectionMenuDlg == pop then reflectionMenuDlg = nil end
       F.repaint()
     end,
   }
   pop:slider{
-    id="op", label="Opacidad %", min=5, max=95, value=state.reflectionOpacity,
+    id="op", label=tr("Opacidad %", "Opacity %"), min=5, max=95, value=state.reflectionOpacity,
     onchange=function()
       local v = tonumber(pop.data.op) or 10
       state.reflectionOpacity = math.max(5, math.min(95, math.floor(v + 0.5)))
@@ -1513,7 +1561,7 @@ function F.openReflectionMenu()
       boundsDirty = 2
     end,
   }
-  pop:button{id="close", text="Listo", onclick=function() F.closeReflectionMenu() end}
+  pop:button{id="close", text=tr("Listo", "Done"), onclick=function() F.closeReflectionMenu() end}
   reflectionMenuDlg = pop
   local okBounds, db = pcall(function() return dlg.bounds end)
   if okBounds and db then
@@ -1525,16 +1573,16 @@ end
 
 function F.pickBackgroundColor()
   local original = state.background
-  local cp = Dialog{title="Color de fondo"}
+  local cp = Dialog{title=tr("Color de fondo", "Background color")}
   cp:color{
-    id="c", label="Fondo", color=state.background,
+    id="c", label=tr("Fondo", "BG"), color=state.background,
     onchange=function()
       state.background = cp.data.c
       F.repaint()
     end,
   }
-  cp:button{id="ok", text="Aceptar"}
-  cp:button{id="cancel", text="Cancelar"}
+  cp:button{id="ok", text=tr("Aceptar", "OK")}
+  cp:button{id="cancel", text=tr("Cancelar", "Cancel")}
   cp:show{wait=true}
   if cp.data.ok then
     state.background = cp.data.c
@@ -2022,7 +2070,7 @@ function F.openAnimationMenu()
   end
   local menu
   menu = Dialog{
-    title="Elegir animacion",
+    title=tr("Elegir animacion", "Choose animation"),
     onclose=function()
       if animMenuDlg == menu then animMenuDlg = nil end
       F.repaint()
@@ -2331,7 +2379,7 @@ function F.openRepeatsMenu()
   end
   local pop
   pop = Dialog{
-    title="Repeticiones (Todas)",
+    title=tr("Repeticiones (Todas)", "Repeats (All)"),
     onclose=function()
       if repeatsMenuDlg == pop then repeatsMenuDlg = nil end
       F.repaint()
@@ -2555,7 +2603,7 @@ function F.drawToolbar(gc,width)
   gc.color = PAL.bar
   gc:fillRect(Rectangle(0,0,width,26))
   -- Izquierda: boton de modo (Paralela / Giro) + Repeticiones (en Todas) + indicador de frame
-  local modeLabel = state.mode == MODE_POSE and "Giro" or "Paralela"
+  local modeLabel = state.mode == MODE_POSE and tr("Giro", "Spin") or tr("Paralela", "Parallel")
   F.drawButton(gc,"mode",modeLabel,Rectangle(4,4,58,18))
   local navX = 66
   if state.group and state.group.all then
@@ -2619,7 +2667,7 @@ function F.drawToolbar(gc,width)
   F.drawButton(gc,"previous","<",Rectangle(x,4,24,18)); x=x+27
   local playing = (state.mode == MODE_POSE and state.rotationPlaying) or
     (state.mode == MODE_PARALLEL and state.playing)
-  F.drawButton(gc,"play",playing and "Pausa" or "Play",Rectangle(x,4,53,18),playing)
+  F.drawButton(gc,"play",playing and tr("Pausa", "Pause") or "Play",Rectangle(x,4,53,18),playing)
   x=x+56
   F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+28
   if state.mode == MODE_POSE then
@@ -2860,13 +2908,13 @@ function F.exportGif()
     local folder=F.defaultExportFolder()
     if folder and folder~="" then filename=app.fs.joinPath(folder,name) end
   end)
-  local picker=Dialog{title="Exportar comparacion GIF"}
-  picker:file{id="filename",label="Guardar GIF",filename=filename,save=true,filetypes={"gif"}}
-  picker:combobox{id="scale",label="Escala",options={"1x","2x","3x","4x","6x","8x"},option=rotating and "1x" or "2x"}
-  picker:label{text=rotating and "Exporta el giro de la pose elegida en el lienzo original." or
-    "Exporta las animaciones paralelas en la distribucion circular."}
-  picker:button{id="save",text="Guardar GIF"}
-  picker:button{id="cancel",text="Cancelar"}
+  local picker=Dialog{title=tr("Exportar comparacion GIF", "Export comparison GIF")}
+  picker:file{id="filename",label=tr("Guardar GIF", "Save GIF"),filename=filename,save=true,filetypes={"gif"}}
+  picker:combobox{id="scale",label=tr("Escala", "Scale"),options={"1x","2x","3x","4x","6x","8x"},option=rotating and "1x" or "2x"}
+  picker:label{text=rotating and tr("Exporta el giro de la pose elegida en el lienzo original.", "Exports the pose turntable on the original canvas.") or
+    tr("Exporta las animaciones paralelas en la distribucion circular.", "Exports all parallel animations in the circular layout.")}
+  picker:button{id="save",text=tr("Guardar GIF", "Save GIF")}
+  picker:button{id="cancel",text=tr("Cancelar", "Cancel")}
   picker:show{wait=true}
   local data=picker.data
   if not data.save or not data.filename or data.filename=="" then return end
@@ -2903,13 +2951,13 @@ function F.exportSpritesheet()
     local folder=F.defaultExportFolder()
     if folder and folder~="" then filename=app.fs.joinPath(folder,name) end
   end)
-  local picker=Dialog{title="Exportar Spritesheet"}
-  picker:file{id="filename",label="Guardar PNG",filename=filename,save=true,filetypes={"png"}}
-  picker:combobox{id="scale",label="Escala",options={"1x","2x","3x","4x","6x","8x"},option="1x"}
-  picker:check{id="mirror",label="Perspectivas",text="Completar en espejo",selected=false}
-  picker:label{text="Fondo transparente. Cada perspectiva se exporta en una fila."}
-  picker:button{id="save",text="Guardar PNG"}
-  picker:button{id="cancel",text="Cancelar"}
+  local picker=Dialog{title=tr("Exportar Spritesheet", "Export Spritesheet")}
+  picker:file{id="filename",label=tr("Guardar PNG", "Save PNG"),filename=filename,save=true,filetypes={"png"}}
+  picker:combobox{id="scale",label=tr("Escala", "Scale"),options={"1x","2x","3x","4x","6x","8x"},option="1x"}
+  picker:check{id="mirror",label=tr("Perspectivas", "Perspectives"),text=tr("Completar en espejo", "Complete mirrored"),selected=false}
+  picker:label{text=tr("Fondo transparente. Cada perspectiva se exporta en una fila.", "Transparent background. Each perspective is exported on one row.")}
+  picker:button{id="save",text=tr("Guardar PNG", "Save PNG")}
+  picker:button{id="cancel",text=tr("Cancelar", "Cancel")}
   picker:show{wait=true}
   local data=picker.data
   if not data.save or not data.filename or data.filename=="" then return end
@@ -3023,7 +3071,7 @@ modeBounds[state.mode]=lastBounds
 local options=F.animationOptions()
 
 dlg=Dialog{
-  title="Comparador de Perspectivas",
+  title=tr("Comparador de Perspectivas", "8-Dir Turntable"),
   onclose=function()
     F.finish(false)
     if _G.__COMPARADOR_PERSPECTIVAS_DLG==dlg then
@@ -3052,7 +3100,7 @@ dlg:canvas{
       g and g.label or NO_GROUP, g and g.color or nil, g and g.all == true,
       false, false, true)
     -- Boton Opciones con flecha pixel-art
-    local optLabel = "Opciones"
+    local optLabel = tr("Opciones", "Options")
     gc.color = state.showOptions and PAL.active or PAL.button
     gc:fillRect(optRect)
     gc.color = PAL.line
@@ -3083,7 +3131,7 @@ dlg:canvas{
 }
 dlg:newrow()
 dlg:check{
-  id="mirror",label="Opciones",text="Espejo",selected=state.mirror,
+  id="mirror",label=tr("Opciones", "Options"),text=tr("Espejo", "Mirror"),selected=state.mirror,
   visible=state.showOptions,
   onclick=function() state.mirror=dlg.data.mirror; F.loadGroup(state.group,true) end,
 }
@@ -3110,7 +3158,7 @@ dlg:check{
   end,
 }
 dlg:check{
-  id="fixedCenter", text="Centro fijo", visible=state.showOptions and state.mode == MODE_PARALLEL,
+  id="fixedCenter", text=tr("Centro fijo", "Fixed center"), visible=state.showOptions and state.mode == MODE_PARALLEL,
   selected=state.fixedCenter, enabled=not (state.group and state.group.all),
   onclick=function()
     if updating or (state.group and state.group.all) then return end
@@ -3118,7 +3166,7 @@ dlg:check{
     F.loadGroup(state.group,true)
   end,
 }
-dlg:check{id="transparent",text="Transparente",selected=state.transparent,visible=state.showOptions,onclick=function() state.transparent=dlg.data.transparent; F.repaint() end}
+dlg:check{id="transparent",text=tr("Transparente", "Transparent"),selected=state.transparent,visible=state.showOptions,onclick=function() state.transparent=dlg.data.transparent; F.repaint() end}
 local actionZones = {}
 dlg:canvas{
   id="optionsActions", width=310, height=20, visible=state.showOptions, hexpand=true, vexpand=false,
@@ -3158,8 +3206,8 @@ dlg:canvas{
       gc.color = enabled and PAL.text or PAL.dim
       gc:fillText(text, rect.x + math.floor((rect.width - sz.width) / 2), math.floor((h - sz.height) / 2))
     end
-    drawActBtn(gifRect, gifRect.width >= 78 and "Exportar GIF" or "GIF", canExport, false)
-    drawActBtn(sheetRect, sheetRect.width >= 88 and "Exportar Sheet" or "Sheet", canExport, false)
+    drawActBtn(gifRect, gifRect.width >= 78 and tr("Exportar GIF", "Export GIF") or "GIF", canExport, false)
+    drawActBtn(sheetRect, sheetRect.width >= 88 and tr("Exportar Sheet", "Export Sheet") or "Sheet", canExport, false)
     -- Boton compacto de color de Fondo
     gc.color = PAL.button
     gc:fillRect(bgRect)
@@ -3170,9 +3218,10 @@ dlg:canvas{
     gc:fillRect(sw)
     gc.color = PAL.line
     gc:strokeRect(sw)
-    local fsz = gc:measureText("Fondo")
+    local bgLbl = tr("Fondo", "BG")
+    local fsz = gc:measureText(bgLbl)
     gc.color = PAL.text
-    gc:fillText("Fondo", sw.x + sw.width + 4, math.floor((h - fsz.height) / 2))
+    gc:fillText(bgLbl, sw.x + sw.width + 4, math.floor((h - fsz.height) / 2))
     -- Casilla/boton compacto de Reflejo + desplegable de opacidad (5%-95%)
     gc.color = state.reflection and PAL.active or PAL.button
     gc:fillRect(refRect)
@@ -3183,9 +3232,10 @@ dlg:canvas{
     gc:fillRect(cb)
     gc.color = PAL.line
     gc:strokeRect(cb)
-    local rsz = gc:measureText("Reflejo")
+    local refLbl = tr("Reflejo", "Reflect")
+    local rsz = gc:measureText(refLbl)
     gc.color = PAL.text
-    gc:fillText("Reflejo", cb.x + cb.width + 3, math.floor((h - rsz.height) / 2))
+    gc:fillText(refLbl, cb.x + cb.width + 3, math.floor((h - rsz.height) / 2))
     -- Flecha desplegable para opacidad del reflejo
     gc.color = reflectionMenuDlg and PAL.active or PAL.button
     gc:fillRect(refDropRect)
@@ -3194,7 +3244,7 @@ dlg:canvas{
     drawArrow(gc, refDropRect.x + math.floor(refDropRect.width / 2), math.floor(h / 2), reflectionMenuDlg ~= nil)
     -- Boton compacto de Margen
     local hasCrop = (state.crop.l ~= 0 or state.crop.r ~= 0 or state.crop.t ~= 0 or state.crop.b ~= 0)
-    drawActBtn(marginRect, "Margen", true, cropMenuDlg ~= nil or hasCrop)
+    drawActBtn(marginRect, tr("Margen", "Margin"), true, cropMenuDlg ~= nil or hasCrop)
   end,
   onmouseup=function(ev)
     local canExport = state.model ~= nil and #state.scenes > 0
@@ -3347,22 +3397,54 @@ local function addSliderRow(opts)
 end
 
 addSliderRow{
-  id="speedSlider", label="Velocidad %", min=20, max=400, inputMin=10, inputMax=1000,
+  id="speedSlider", label=tr("Velocidad %", "Speed %"), min=20, max=400, inputMin=10, inputMax=1000,
   visible=state.showOptions,
   get=function() return state.speed end,
   set=function(v) state.speed = v; boundsDirty = 2 end,
 }
 addSliderRow{
-  id="spacingSlider", label="Separacion %", min=40, max=130, inputMin=20, inputMax=300,
+  id="spacingSlider", label=tr("Separacion %", "Spacing %"), min=40, max=130, inputMin=20, inputMax=300,
   visible=state.showOptions and state.mode == MODE_PARALLEL,
   get=function() return state.ringSpacing end,
   set=function(v) state.ringSpacing = v; F.updateRingLayout(); boundsDirty = 2 end,
 }
 addSliderRow{
-  id="roundnessSlider", label="Redondez %", min=0, max=100, inputMin=0, inputMax=100,
+  id="roundnessSlider", label=tr("Redondez %", "Roundness %"), min=0, max=100, inputMin=0, inputMax=100,
   visible=state.showOptions and state.mode == MODE_PARALLEL,
   get=function() return state.ringRoundness end,
   set=function(v) state.ringRoundness = v; F.updateRingLayout(); boundsDirty = 2 end,
+}
+local footerLangRect = nil
+dlg:newrow()
+dlg:canvas{
+  id="optionsFooter", width=310, height=16, visible=state.showOptions, hexpand=true, vexpand=false,
+  onpaint=function(ev)
+    local gc = ev.context
+    local w, h = gc.width, gc.height
+    footerLangRect = Rectangle(0, 1, 72, h - 2)
+    gc.color = PAL.button
+    gc:fillRect(footerLangRect)
+    gc.color = PAL.line
+    gc:strokeRect(footerLangRect)
+    local lt = tr("Idioma: ES", "Lang: EN")
+    local lsz = gc:measureText(lt)
+    gc.color = PAL.text
+    gc:fillText(lt, footerLangRect.x + math.floor((footerLangRect.width - lsz.width) / 2), math.floor((h - lsz.height) / 2))
+    local cred = tr("por GoblinD", "by GoblinD")
+    local csz = gc:measureText(cred)
+    gc.color = Color{r=126, g=130, b=138, a=255}
+    gc:fillText(cred, w - csz.width - 2, math.floor((h - csz.height) / 2))
+  end,
+  onmouseup=function(ev)
+    if footerLangRect and contains(ev.x, ev.y, footerLangRect) then
+      LANG = writeSharedLang((LANG == "en") and "es" or "en")
+      ALL_GROUP.name = tr("Todas", "All")
+      ALL_GROUP.label = tr("Todas", "All")
+      NO_GROUP = tr("(Sin grupos de perspectivas)", "(No perspective groups)")
+      F.syncOptionsVisibility(false)
+      F.repaint()
+    end
+  end,
 }
 dlg:newrow()
 dlg:newrow()
