@@ -332,6 +332,44 @@ local function newRgbImage(w, h)
   return Image{ width = w, height = h, colorMode = ColorMode.RGB }
 end
 
+local renderingWithoutBg = false
+
+local function isIgnoredBgLayer(layer)
+  if not layer then return false end
+  if layer.isBackground then return true end
+  local n = (layer.name or ""):lower():match("^%s*(.-)%s*$") or ""
+  if n == "" then return false end
+  if n == "bg" or n:match("^bg[%s_%-%d%.]") then return true end
+  if n:find("background", 1, true) then return true end
+  if n:find("backdrop", 1, true) then return true end
+  if n:find("fondo", 1, true) then return true end
+  return false
+end
+
+local function withHiddenBgLayers(spr, fn)
+  if not spr or not spr.layers then return fn() end
+  local hidden = {}
+  local function scan(layers)
+    for _, lyr in ipairs(layers) do
+      if lyr.isVisible and isIgnoredBgLayer(lyr) then
+        hidden[#hidden + 1] = lyr
+      elseif lyr.isGroup and lyr.isVisible and lyr.layers then
+        scan(lyr.layers)
+      end
+    end
+  end
+  scan(spr.layers)
+  if #hidden == 0 then return fn() end
+  local prevFlag = renderingWithoutBg
+  renderingWithoutBg = true
+  for _, lyr in ipairs(hidden) do lyr.isVisible = false end
+  local ok, res = pcall(fn)
+  for _, lyr in ipairs(hidden) do lyr.isVisible = true end
+  renderingWithoutBg = prevFlag
+  if not ok then error(res) end
+  return res
+end
+
 function Render.new(spr, perspectives, fixCenter)
   -- Reunir los frames necesarios. Un frame puede aparecer en la vista
   -- original, la vista en espejo, o ambas.
@@ -362,20 +400,22 @@ function Render.new(spr, perspectives, fixCenter)
     maxX = math.max(maxX, x + w - 1)
     maxY = math.max(maxY, y + h - 1)
   end
-  for frameNum, flags in pairs(frames) do
-    scratch:clear()
-    scratch:drawSprite(spr, frameNum, Point(0, 0))
-    local b = scratch:shrinkBounds()
-    if b.width > 0 and b.height > 0 then
-      frameBounds[frameNum] = {x=b.x,y=b.y,width=b.width,height=b.height}
-      if flags.original then
-        extend(b.x, b.y, b.width, b.height)
-      end
-      if flags.mirror then
-        extend(spr.width - b.x - b.width, b.y, b.width, b.height)
+  withHiddenBgLayers(spr, function()
+    for frameNum, flags in pairs(frames) do
+      scratch:clear()
+      scratch:drawSprite(spr, frameNum, Point(0, 0))
+      local b = scratch:shrinkBounds()
+      if b.width > 0 and b.height > 0 then
+        frameBounds[frameNum] = {x=b.x,y=b.y,width=b.width,height=b.height}
+        if flags.original then
+          extend(b.x, b.y, b.width, b.height)
+        end
+        if flags.mirror then
+          extend(spr.width - b.x - b.width, b.y, b.width, b.height)
+        end
       end
     end
-  end
+  end)
 
   -- Los frames vacios mantienen una celda valida. El recorte es comun
   -- a todas las poses, nunca se centra cada pose por separado.
@@ -418,15 +458,17 @@ function RenderModel:get(perspective, index)
   if cached then return cached end
 
   local img = newRgbImage(self.width, self.height)
-  if perspective.mirrored then
-    -- Reflejar respecto al centro del lienzo completo, y despues aplicar
-    -- el mismo rectangulo de recorte que para las perspectivas dibujadas.
-    local sourceX = self.sprite.width - self.x - self.width
-    img:drawSprite(self.sprite, frameNum, Point(-sourceX, -self.y))
-    img:flip(FlipType.HORIZONTAL)
-  else
-    img:drawSprite(self.sprite, frameNum, Point(-self.x, -self.y))
-  end
+  withHiddenBgLayers(self.sprite, function()
+    if perspective.mirrored then
+      -- Reflejar respecto al centro del lienzo completo, y despues aplicar
+      -- el mismo rectangulo de recorte que para las perspectivas dibujadas.
+      local sourceX = self.sprite.width - self.x - self.width
+      img:drawSprite(self.sprite, frameNum, Point(-sourceX, -self.y))
+      img:flip(FlipType.HORIZONTAL)
+    else
+      img:drawSprite(self.sprite, frameNum, Point(-self.x, -self.y))
+    end
+  end)
 
   self.cache[key] = img
   self.cacheOrder[#self.cacheOrder + 1] = key
@@ -1841,7 +1883,7 @@ function F.bindSprite(sprite)
   if F.spriteAlive(sprite) then
     pcall(function()
       spriteListener = sprite.events:on("change", function()
-        if not closing and not exporting then state.dirtyAt = os.clock() + 0.12 end
+        if not closing and not exporting and not renderingWithoutBg then state.dirtyAt = os.clock() + 0.12 end
       end)
     end)
   end
