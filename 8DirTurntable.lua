@@ -2073,6 +2073,27 @@ function F.animationItems()
   return items
 end
 
+function F.jumpCanvasToGroup(group)
+  if not group or group.all or not F.spriteAlive(state.sprite) then return end
+  local targetNum = nil
+  if state.perspectives then
+    for _, p in ipairs(state.perspectives) do
+      if not p.absent and not p.mirrored and p.from then
+        targetNum = p.from
+        break
+      end
+    end
+  end
+  if not targetNum and group.from then targetNum = group.from end
+  if targetNum and targetNum >= 1 and targetNum <= #state.sprite.frames then
+    state.lastFrameNum = targetNum
+    pcall(function()
+      app.activeFrame = state.sprite.frames[targetNum]
+      app.refresh()
+    end)
+  end
+end
+
 function F.stepAnimation(delta)
   local items = F.animationItems()
   if #items == 0 then return end
@@ -2083,6 +2104,7 @@ function F.stepAnimation(delta)
   end
   idx = (idx - 1 + delta) % #items + 1
   F.loadGroup(items[idx], false)
+  F.jumpCanvasToGroup(items[idx])
 end
 
 local animMenuDlg = nil
@@ -2172,6 +2194,7 @@ function F.openAnimationMenu()
         else
           F.repaint()
         end
+        F.jumpCanvasToGroup(chosen)
       end
     end,
     onkeydown=function(ev)
