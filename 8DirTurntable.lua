@@ -821,27 +821,35 @@ function Export.gif(filename, scenes, render)
   local temporarySprite = nil
 
   local ok, err = pcall(function()
-    local first = render(scenes[1])
-    if first.colorMode ~= ColorMode.RGB then
-      error("La composición GIF debe estar en modo RGB.")
-    end
-    local width, height = first.width, first.height
-    temporarySprite = Sprite(width, height, ColorMode.RGB)
-    local layer = temporarySprite.layers[1]
-
+    -- Renderizar TODOS los fotogramas ANTES de crear temporarySprite,
+    -- para que app.activeSprite siga siendo sourceSprite durante el render completo!
+    local images = {}
+    local width, height = nil, nil
     for index, scene in ipairs(scenes) do
-      local image = index == 1 and first or render(scene)
-      if image.colorMode ~= ColorMode.RGB or image.width ~= width or image.height ~= height then
-        error("Todos los fotogramas GIF deben tener las mismas dimensiones y modo RGB.")
-      end
       if type(scene.duration) ~= "number" or scene.duration <= 0
           or scene.duration ~= scene.duration or scene.duration == math.huge then
         error("Duración de fotograma inválida.")
       end
+      local image = render(scene)
+      if image.colorMode ~= ColorMode.RGB then
+        error("La composición GIF debe estar en modo RGB.")
+      end
+      if not width then
+        width, height = image.width, image.height
+      elseif image.width ~= width or image.height ~= height then
+        error("Todos los fotogramas GIF deben tener las mismas dimensiones y modo RGB.")
+      end
+      images[index] = image
+    end
+
+    temporarySprite = Sprite(width, height, ColorMode.RGB)
+    local layer = temporarySprite.layers[1]
+
+    for index, scene in ipairs(scenes) do
       local frame = index == 1 and temporarySprite.frames[1] or temporarySprite:newEmptyFrame()
       local old = layer:cel(frame)
       if old then temporarySprite:deleteCel(old) end
-      temporarySprite:newCel(layer, frame, image, Point(0, 0))
+      temporarySprite:newCel(layer, frame, images[index], Point(0, 0))
       frame.duration = scene.duration
     end
 
@@ -1572,12 +1580,13 @@ function F.openReflectionMenu()
 end
 
 function F.pickBackgroundColor()
-  local original = state.background
+  local original = Color{r=state.background.red, g=state.background.green, b=state.background.blue, a=255}
   local cp = Dialog{title=tr("Color de fondo", "Background color")}
   cp:color{
-    id="c", label=tr("Fondo", "BG"), color=state.background,
+    id="c", label=tr("Fondo", "BG"), color=original,
     onchange=function()
-      state.background = cp.data.c
+      local c = cp.data.c
+      if c then state.background = Color{r=c.red, g=c.green, b=c.blue, a=255} end
       F.repaint()
     end,
   }
