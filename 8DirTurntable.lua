@@ -362,15 +362,36 @@ local function withHiddenBgLayers(spr, fn)
   if #hidden == 0 then return fn() end
   local prevFlag = renderingWithoutBg
   renderingWithoutBg = true
-  for _, lyr in ipairs(hidden) do lyr.isVisible = false end
-  local ok, res = pcall(fn)
-  for _, lyr in ipairs(hidden) do lyr.isVisible = true end
+  local ok, res = pcall(function()
+    for _, lyr in ipairs(hidden) do lyr.isVisible = false end
+    return fn()
+  end)
+  -- Restaurar tambien si Aseprite interrumpe el cambio de visibilidad.
+  for _, lyr in ipairs(hidden) do
+    local restored, reason = pcall(function() lyr.isVisible = true end)
+    if not restored and ok then ok, res = false, reason end
+  end
   renderingWithoutBg = prevFlag
-  if not ok then error(res) end
+  if not ok then error(res, 0) end
   return res
 end
 
-function Render.new(spr, perspectives, fixCenter)
+-- El ojo de una capa puede cambiar sin emitir un cambio de pixeles.
+function Render.visibility(spr)
+  local flags = {}
+  local function visit(layers)
+    for _, layer in ipairs(layers) do
+      if not isIgnoredBgLayer(layer) then
+        flags[#flags+1] = layer.isVisible and "1" or "0"
+        if layer.isGroup and layer.isVisible then visit(layer.layers) end
+      end
+    end
+  end
+  visit(spr.layers)
+  return table.concat(flags)
+end
+
+function Render.new(spr, perspectives, fixCenter, canvasOnly)
   -- Reunir los frames necesarios. Un frame puede aparecer en la vista
   -- original, la vista en espejo, o ambas.
   local frames = {}
@@ -390,7 +411,33 @@ function Render.new(spr, perspectives, fixCenter)
 
   -- drawSprite compone en RGB, incluida la paleta de sprites indexados,
   -- y mantiene la posicion real de cada cel, el orden y la visibilidad.
-  local scratch = newRgbImage(spr.width, spr.height)
+  local scratch
+  local originX, originY = 0, 0
+  local right, bottom = spr.width, spr.height
+  local function includeCels(layers)
+    for _, layer in ipairs(layers) do
+      if layer.isVisible then
+        if layer.isGroup then
+          includeCels(layer.layers)
+        elseif layer.isImage then
+          for frameNum in pairs(frames) do
+            local cel = layer:cel(frameNum)
+            if cel then
+              local rect = cel.bounds
+              originX = math.min(originX, rect.x)
+              originY = math.min(originY, rect.y)
+              right = math.max(right, rect.x + rect.width)
+              bottom = math.max(bottom, rect.y + rect.height)
+            end
+          end
+        end
+      end
+    end
+  end
+  -- Conservar los pixeles ya compuestos al medir. El espejo comparte el original.
+  local snapshots = {}
+  local remaining = canvasOnly and 0 or 16 * 1024 * 1024
+  local complete = true
   local frameBounds = {}
   local minX, minY = spr.width, spr.height
   local maxX, maxY = -1, -1
@@ -401,12 +448,25 @@ function Render.new(spr, perspectives, fixCenter)
     maxY = math.max(maxY, y + h - 1)
   end
   withHiddenBgLayers(spr, function()
+    -- La hoja 1x usa celdas del tamano exacto del lienzo.
+    if not canvasOnly then includeCels(spr.layers) end
+    scratch = newRgbImage(right - originX, bottom - originY)
     for frameNum, flags in pairs(frames) do
       scratch:clear()
-      scratch:drawSprite(spr, frameNum, Point(0, 0))
+      scratch:drawSprite(spr, frameNum, Point(-originX, -originY))
       local b = scratch:shrinkBounds()
       if b.width > 0 and b.height > 0 then
-        frameBounds[frameNum] = {x=b.x,y=b.y,width=b.width,height=b.height}
+        local bytes = 4 * b.width * b.height
+        if bytes <= remaining then
+          local copy = newRgbImage(b.width, b.height)
+          copy:drawImage(scratch, Point(-b.x, -b.y), 255, BlendMode.NORMAL)
+          snapshots[frameNum] = copy
+          remaining = remaining - bytes
+        else
+          complete = false
+        end
+        b = {x=b.x+originX, y=b.y+originY, width=b.width, height=b.height}
+        frameBounds[frameNum] = b
         if flags.original then
           extend(b.x, b.y, b.width, b.height)
         end
@@ -437,6 +497,9 @@ function Render.new(spr, perspectives, fixCenter)
     width = w,
     height = h,
     frameBounds = frameBounds,
+    snapshots = snapshots,
+    complete = complete,
+    visibility = Render.visibility(spr),
     cache = {},
     cacheOrder = {},
     -- Limite de 48 imagenes o aproximadamente 16 MiB de pixeles.
@@ -458,17 +521,21 @@ function RenderModel:get(perspective, index)
   if cached then return cached end
 
   local img = newRgbImage(self.width, self.height)
-  withHiddenBgLayers(self.sprite, function()
-    if perspective.mirrored then
-      -- Reflejar respecto al centro del lienzo completo, y despues aplicar
-      -- el mismo rectangulo de recorte que para las perspectivas dibujadas.
-      local sourceX = self.sprite.width - self.x - self.width
+  local sourceX = self.x
+  if perspective.mirrored then
+    sourceX = self.sprite.width - self.x - self.width
+  end
+  local bounds = self.frameBounds[frameNum]
+  local snapshot = self.snapshots[frameNum]
+  if snapshot then
+    img:drawImage(snapshot, Point(bounds.x - sourceX, bounds.y - self.y), 255, BlendMode.NORMAL)
+  elseif bounds then
+    -- Solo volver al documento si el fotograma excedio el presupuesto de memoria.
+    withHiddenBgLayers(self.sprite, function()
       img:drawSprite(self.sprite, frameNum, Point(-sourceX, -self.y))
-      img:flip(FlipType.HORIZONTAL)
-    else
-      img:drawSprite(self.sprite, frameNum, Point(-self.x, -self.y))
-    end
-  end)
+    end)
+  end
+  if perspective.mirrored then img:flip(FlipType.HORIZONTAL) end
 
   self.cache[key] = img
   self.cacheOrder[#self.cacheOrder + 1] = key
@@ -823,7 +890,7 @@ local function reflectionFootY(model, perspective, ordinal, fallbackH)
   return b and (b.y + b.height) or fallbackH
 end
 
-function Render.composeRing(model, perspectives, indices, layout, reflection, reflectionOpacity)
+function Render.composeRing(model, perspectives, indices, layout, reflection, reflectionOpacity, drawGuides)
   local result = newRgbImage(layout.width, layout.height)
   local order = Render.depthOrder(perspectives)
   if reflection then
@@ -840,6 +907,7 @@ function Render.composeRing(model, perspectives, indices, layout, reflection, re
       end
     end
   end
+  if drawGuides then drawGuides(result) end
   for _, i in ipairs(order) do
     local perspective = perspectives[i]
     local image = model:get(perspective, indices[i])
@@ -980,6 +1048,12 @@ local ALL_GROUP = {key="__all_animations__", name=tr("Todas", "All"), label=tr("
 
 -- El mismo comando permite cerrar la ventana, como en los otros scripts.
 if _G.__COMPARADOR_PERSPECTIVAS_DLG then
+  -- Un cierre y reapertura rapidos son normales. Reservar el rescate para dos ciclos.
+  local now=os.time()
+  local lastOpen=_G.__COMPARADOR_PERSPECTIVAS_REOPENED
+  _G.__COMPARADOR_PERSPECTIVAS_CLOSED_AT=now
+  _G.__COMPARADOR_PERSPECTIVAS_RESCUE=lastOpen and now-lastOpen<=2
+  _G.__COMPARADOR_PERSPECTIVAS_REOPENED=nil
   local previous = _G.__COMPARADOR_PERSPECTIVAS_DLG
   if _G.__COMPARADOR_PERSPECTIVAS_SAVE then
     pcall(_G.__COMPARADOR_PERSPECTIVAS_SAVE)
@@ -987,6 +1061,13 @@ if _G.__COMPARADOR_PERSPECTIVAS_DLG then
   pcall(function() previous:close() end)
   return
 end
+local closedAt=_G.__COMPARADOR_PERSPECTIVAS_CLOSED_AT
+local quickOpen=closedAt and os.time()-closedAt<=2
+local recoverWindow=quickOpen and _G.__COMPARADOR_PERSPECTIVAS_RESCUE
+_G.__COMPARADOR_PERSPECTIVAS_REOPENED=quickOpen and not recoverWindow and os.time() or nil
+_G.__COMPARADOR_PERSPECTIVAS_CLOSED_AT=nil
+_G.__COMPARADOR_PERSPECTIVAS_RESCUE=nil
+
 if not app.activeSprite then
   return app.alert(tr("Abre un sprite con tags de animacion y subtags de perspectiva.", "Open a sprite with animation tags and perspective subtags."))
 end
@@ -1031,14 +1112,11 @@ end
 
 local dlg, playbackTimer, boundsTimer, siteListener, spriteListener
 local closing, readyBounds, updating, exporting = false, false, false, false
-local legacyBounds = restoreBounds(saved)
-local previousBounds = {
-  [MODE_POSE]=restoreBounds(saved.rotationBounds) or legacyBounds,
-  [MODE_PARALLEL]=restoreBounds(saved.parallelBounds) or legacyBounds,
-}
-local modeBounds = {}
 local initialMode = saved.mode == MODE_PARALLEL and MODE_PARALLEL or MODE_POSE
-local lastBounds
+-- Los dos modos comparten la misma ventana. Leer tambien preferencias antiguas.
+local lastBounds = restoreBounds(saved)
+  or restoreBounds(initialMode == MODE_POSE and saved.rotationBounds or saved.parallelBounds)
+  or restoreBounds(saved.rotationBounds) or restoreBounds(saved.parallelBounds)
 local boundsDirty = 0
 local ZOOM_LEVELS = {1/256, 1/128, 1/64, 1/32, 1/16, 1/8, 1/4, 1/2, 3/4, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32}
 local state = {
@@ -1048,6 +1126,10 @@ local state = {
   mirror=saved.mirror ~= false,
   transparent=saved.transparent == true,
   reflection=saved.reflection == true,
+  pixelGrid=saved.pixelGrid == true,
+  onion=saved.onion == true, onionAngles=saved.onionAngles == true,
+  onionPrev=saved.onionPrev ~= false, onionNext=saved.onionNext ~= false,
+  onionOpacity=math.max(5,math.min(95,math.floor((tonumber(saved.onionOpacity) or 40)+0.5))),
   reflectionOpacity=math.max(5, math.min(95, math.floor((tonumber(saved.reflectionOpacity) or 10) + 0.5))),
   defaultAllRepeats=math.max(0, math.min(20, math.floor((tonumber(saved.defaultAllRepeats) or 0) + 0.5))),
   allRepeats=type(saved.allRepeats) == "table" and saved.allRepeats or {},
@@ -1086,14 +1168,16 @@ function F.repaint()
   if dlg and not closing then dlg:repaint() end
 end
 
-function F.captureBounds()
+function F.captureBounds(nativeClose)
   if not readyBounds or closing or not dlg then return false end
   local ok, bounds = pcall(function() return dlg.bounds end)
   if not ok or not bounds or bounds.width < 330 or bounds.height < 250 then return false end
+  -- Al desmontar la ventana nativa la posicion local puede volver a cero.
+  if nativeClose and bounds.x==0 and bounds.y==0 then return false end
+  if math.abs(bounds.x)>16000 or math.abs(bounds.y)>16000 then return false end
   if not lastBounds or bounds.x ~= lastBounds.x or bounds.y ~= lastBounds.y
       or bounds.width ~= lastBounds.width or bounds.height ~= lastBounds.height then
     lastBounds = Rectangle(bounds.x, bounds.y, bounds.width, bounds.height)
-    modeBounds[state.mode] = lastBounds
     boundsDirty = 2
     return true
   end
@@ -1105,6 +1189,9 @@ function F.savePrefs()
   local entry = {
     mode=state.mode, mirror=state.mirror, transparent=state.transparent,
     reflection=state.reflection, reflectionOpacity=state.reflectionOpacity,
+    pixelGrid=state.pixelGrid,
+    onionAngles=state.onionAngles,
+    onion=state.onion, onionPrev=state.onionPrev, onionNext=state.onionNext, onionOpacity=state.onionOpacity,
     defaultAllRepeats=state.defaultAllRepeats, allRepeats=state.allRepeats,
     crop=state.crop,
     rotationPingPong=state.rotationPingPong, parallelPingPong=state.parallelPingPong, fixedCenter=state.fixedCenter,
@@ -1115,14 +1202,6 @@ function F.savePrefs()
   if lastBounds then
     entry.x=lastBounds.x; entry.y=lastBounds.y
     entry.w=lastBounds.width; entry.h=lastBounds.height
-  end
-  local rotationBounds = modeBounds[MODE_POSE]
-  local parallelBounds = modeBounds[MODE_PARALLEL]
-  if rotationBounds then
-    entry.rotationBounds = {x=rotationBounds.x,y=rotationBounds.y,w=rotationBounds.width,h=rotationBounds.height}
-  end
-  if parallelBounds then
-    entry.parallelBounds = {x=parallelBounds.x,y=parallelBounds.y,w=parallelBounds.width,h=parallelBounds.height}
   end
   prefs[PREF_KEY] = entry
   pcall(function()
@@ -1225,13 +1304,17 @@ function F.makeParallelScenes(perspectives, singleCycle)
   local longest, common, limit = 1, 1, 30000
   for i, perspective in ipairs(perspectives) do
     local order = F.frameOrder(perspective)
-    local durations, cycle = {}, 0
+    local durations, cycle, neighbors = {}, 0, {}
     for j, ordinal in ipairs(order) do
+      -- Cada direccion tiene su propio ritmo, sentido y subtags.
+      if #order > 1 then
+        neighbors[j] = {order[(j-2) % #order + 1], order[j % #order + 1]}
+      end
       durations[j] = F.frameDuration(perspective, ordinal)
       cycle = cycle + durations[j]
     end
     if #order > 0 then
-      tracks[#tracks+1] = {slot=i, order=order, durations=durations, cycle=cycle, index=1, remaining=durations[1]}
+      tracks[#tracks+1] = {slot=i, order=order, neighbors=neighbors, durations=durations, cycle=cycle, index=1, remaining=durations[1]}
       longest = math.max(longest, cycle)
     end
   end
@@ -1253,13 +1336,14 @@ function F.makeParallelScenes(perspectives, singleCycle)
   end
   local scenes, elapsed = {}, 0
   while #tracks > 0 and elapsed < horizon do
-    local duration, indices = horizon - elapsed, {}
+    local duration, indices, neighbors = horizon - elapsed, {}, {}
     for i=1,#perspectives do indices[i] = false end
     for _, track in ipairs(tracks) do
       indices[track.slot] = track.order[track.index]
+      neighbors[track.slot] = track.neighbors[track.index]
       duration = math.min(duration, track.remaining)
     end
-    scenes[#scenes+1] = {indices=indices, duration=duration/1000, time=elapsed}
+    scenes[#scenes+1] = {indices=indices, neighbors=neighbors, duration=duration/1000, time=elapsed}
     elapsed = elapsed + duration
     for _, track in ipairs(tracks) do
       track.remaining = track.remaining - duration
@@ -1303,15 +1387,20 @@ function F.makeRotationScenes()
         return a.order < b.order
       end)
       local firstScene = #scenes+1
-      for _, item in ipairs(ordered) do
+      -- Vecinas del mismo tag, independientes del sentido de reproduccion.
+      local bounce = not state.mirror and state.rotationPingPong
+      for i, item in ipairs(ordered) do
+        local prev = ordered[i-1] or (not bounce and ordered[#ordered])
+        local following = ordered[i+1] or (not bounce and ordered[1])
         local p = item.perspective
         scenes[#scenes+1] = {
+          prevView=prev and prev.perspective, nextView=following and following.perspective,
           perspective=p, ordinal=state.pose <= p.length and state.pose or false,
           duration=ROTATION_INTERVAL, groupName=entry.group.name,
         }
       end
       -- El ping-pong completa el ciclo de cada tag antes de pasar al siguiente.
-      if not state.mirror and state.rotationPingPong then
+      if bounce then
         for i = #scenes-1, firstScene+1, -1 do
           scenes[#scenes+1] = scenes[i]
         end
@@ -1621,6 +1710,96 @@ function F.openReflectionMenu()
   end
 end
 
+local onionMenuDlg = nil
+local onionColors = {
+  red={255,57,64}, blue={45,144,255},
+  lilac={195,130,255}, yellow={255,214,45},
+}
+
+function F.onionKeys()
+  if state.mode == MODE_POSE and state.onionAngles then return "lilac","yellow" end
+  return "red","blue"
+end
+
+function F.onionColor(key)
+  local rgb=onionColors[key]
+  return Color{r=rgb[1],g=rgb[2],b=rgb[3]}
+end
+
+function F.closeOnionMenu()
+  local menu=onionMenuDlg
+  onionMenuDlg=nil
+  if menu then pcall(function() menu:close() end) end
+end
+
+function F.openOnionMenu()
+  if onionMenuDlg then F.closeOnionMenu(); return end
+  F.closeAnimationMenu()
+  F.closeCropMenu()
+  F.closeReflectionMenu()
+  F.closeRepeatsMenu()
+  local pop
+  pop=Dialog{
+    title=tr("Piel de cebolla - Vista previa","Onion skin - Preview"),
+    onclose=function()
+      if onionMenuDlg==pop then onionMenuDlg=nil end
+      F.repaint()
+    end,
+  }
+  local function syncSides()
+    state.onionPrev=pop.data.prev == true
+    state.onionNext=pop.data.following == true
+    state.onion=state.onionPrev or state.onionNext
+    boundsDirty=2
+    F.repaint()
+  end
+  local function previousLabel()
+    return state.mode == MODE_POSE and state.onionAngles and tr("Anterior (lila)","Previous (lilac)")
+      or tr("Anterior (rojo)","Previous (red)")
+  end
+  local function nextLabel()
+    return state.mode == MODE_POSE and state.onionAngles and tr("Siguiente (amarillo)","Next (yellow)")
+      or tr("Siguiente (azul)","Next (blue)")
+  end
+  if state.mode == MODE_POSE then
+    pop:check{
+      id="angles",text=tr("Perspectivas (mismo frame)","Directions (same frame)"),
+      selected=state.onionAngles,onclick=function()
+        state.onionAngles=pop.data.angles == true
+        if not (state.onionPrev or state.onionNext) then
+          state.onionPrev,state.onionNext=true,true
+        end
+        state.onion=true
+        pop:modify{id="prev",text=previousLabel(),selected=state.onionPrev}
+        pop:modify{id="following",text=nextLabel(),selected=state.onionNext}
+        boundsDirty=2
+        F.repaint()
+      end,
+    }
+    pop:newrow()
+  end
+  pop:check{id="prev",text=previousLabel(),selected=state.onion and state.onionPrev,onclick=syncSides}
+  pop:newrow()
+  pop:check{id="following",text=nextLabel(),selected=state.onion and state.onionNext,onclick=syncSides}
+  pop:newrow()
+  pop:slider{
+    id="alpha",label=tr("Opacidad %","Opacity %"),min=5,max=95,value=state.onionOpacity,
+    onchange=function()
+      state.onionOpacity=math.max(5,math.min(95,math.floor((tonumber(pop.data.alpha) or 40)+0.5)))
+      boundsDirty=2
+      F.repaint()
+    end,
+  }
+  pop:button{id="done",text=tr("Listo","Done"),onclick=F.closeOnionMenu}
+  onionMenuDlg=pop
+  local ok,b=pcall(function() return dlg.bounds end)
+  if ok and b then
+    pop:show{wait=false,autoscrollbars=false,bounds=Rectangle(b.x+math.max(4,b.width-315),b.y+48,252,state.mode == MODE_POSE and 155 or 125)}
+  else
+    pop:show{wait=false,autoscrollbars=false}
+  end
+end
+
 function F.pickBackgroundColor()
   local original = Color{r=state.background.red, g=state.background.green, b=state.background.blue, a=255}
   local cp = Dialog{title=tr("Color de fondo", "Background color")}
@@ -1766,8 +1945,10 @@ function F.loadGroup(group, preserve)
     F.repaint()
     return
   end
+  local step = "Preparar perspectivas"
   local ok, err = pcall(function()
     if state.fixedCenter or group.all then
+      step = "Calcular centro fijo"
       local stable = F.stableResources()
       state.model,state.layout = stable.model,stable.layout
       local selected = group.all and state.groups or {group}
@@ -1776,10 +1957,13 @@ function F.loadGroup(group, preserve)
       end
     else
       local perspectives=M.makePerspectives(group,state.mirror)
+      step = "Medir fotogramas"
       state.model=Render.new(state.sprite,perspectives)
+      step = "Distribuir perspectivas"
       state.layout=Render.ringLayout(state.model,perspectives,1,nil,state.ringSpacing,state.ringRoundness,state.reflection,state.crop)
       state.playlist[1]={group=group,perspectives=perspectives}
     end
+    step = "Montar secuencia"
     state.perspectives=state.playlist[1] and state.playlist[1].perspectives or {}
     for _,entry in ipairs(state.playlist) do
       for _,perspective in ipairs(entry.perspectives) do
@@ -1809,9 +1993,21 @@ function F.loadGroup(group, preserve)
       if #state.rotationScenes > 0 then state.rotationIndex = math.max(1, math.min(prevRot, #state.rotationScenes)) end
     end
   end)
-  if not ok then
-    state.model, state.layout = nil, nil
-    state.error = tostring(err)
+  if ok then
+    state.loadRetries = 0
+  else
+    state.model, state.layout, state.stable = nil, nil, nil
+    state.scenes, state.rotationScenes, state.playlist = {}, {}, {}
+    -- Un fallo transitorio sin evento posterior dejaba el visor en blanco.
+    local retries = state.loadRetries or 0
+    if not exporting and retries < 3 and F.spriteAlive(state.sprite) then
+      state.loadRetries = retries + 1
+      state.dirtyAt = os.clock() + 0.2 * state.loadRetries
+      state.error = tr("Actualizando vista...", "Refreshing preview...")
+    else
+      local detail = type(err) == "string" and err ~= "" and err ~= "false" and err
+      state.error = step .. " - " .. (detail or tr("Pulsa Ref para reintentar.", "Press Ref to retry."))
+    end
   end
   F.updateWidgets(true)
   F.repaint()
@@ -1850,11 +2046,14 @@ function F.refreshSprites()
     F.loadGroup(nil, false)
     return
   end
+  local prevElapsed = state.elapsed
   local prevScene = state.scene
   local prevRot = state.rotationIndex
   local prevGroupKey = state.group and state.group.key or nil
   F.rebuildGroups(true)
   if state.group and state.group.key == prevGroupKey then
+    state.elapsed = prevElapsed
+    state.clock = os.clock()
     if #state.scenes > 0 then
       state.scene = math.max(1, math.min(prevScene, #state.scenes))
     end
@@ -1874,6 +2073,8 @@ end
 
 function F.bindSprite(sprite)
   F.detachSprite()
+  state.loadRetries = 0
+  state.selectionPaused = false
   state.sprite, state.group, state.dirtyAt = sprite, nil, nil
   state.viewPan[MODE_POSE]={x=0,y=0}
   state.viewPan[MODE_PARALLEL]={x=0,y=0}
@@ -1883,7 +2084,11 @@ function F.bindSprite(sprite)
   if F.spriteAlive(sprite) then
     pcall(function()
       spriteListener = sprite.events:on("change", function()
-        if not closing and not exporting and not renderingWithoutBg then state.dirtyAt = os.clock() + 0.12 end
+        if not closing and not exporting and not renderingWithoutBg then
+          state.loadRetries = 0
+          -- Agrupar la rafaga de cambios al mover una seleccion.
+          state.dirtyAt = os.clock() + 0.30
+        end
       end)
     end)
   end
@@ -1907,7 +2112,7 @@ function F.activeParallelScene(frameNumber)
 end
 
 function F.siteChanged()
-  if closing or exporting then return end
+  if closing or exporting or renderingWithoutBg then return end
   if app.activeSprite ~= state.sprite then
     F.bindSprite(app.activeSprite)
     return
@@ -1963,21 +2168,126 @@ function F.siteChanged()
   end
 end
 
-function F.sceneImage(scene, useTransparent)
+-- Solo la vista previa solicita estas guias. Las siluetas se calculan
+-- a partir de la imagen RGB de cada perspectiva, ya compuesta y espejada.
+function RenderModel:onionTint(p, ordinal, key)
+  local src = self:get(p, ordinal)
+  if not src then return nil end
+  -- Las claves debiles permiten liberar las siluetas al expulsar su frame
+  -- de la cache del modelo, sin conservar una segunda copia del documento.
+  if not self.onionCache then self.onionCache = setmetatable({}, {__mode="k"}) end
+  local entry = self.onionCache[src]
+  if not entry then
+    entry = {bounds=src:shrinkBounds()}
+    self.onionCache[src] = entry
+  end
+  local b = entry.bounds
+  if b.width <= 0 or b.height <= 0 then return nil end
+  if not entry[key] then
+    local tint = Image(src, b)
+    local pc = app.pixelColor
+    local r, g, blue = table.unpack(onionColors[key])
+    for it in tint:pixels() do
+      local a = pc.rgbaA(it())
+      if a > 0 then it(pc.rgba(r, g, blue, a)) end
+    end
+    entry[key] = tint
+  end
+  return entry[key], b
+end
+
+function F.previewOnion(artwork, scene, poseX, poseY)
+  local behind
+  local previousKey,nextKey=F.onionKeys()
+  local opacity = math.floor(state.onionOpacity*255/100+0.5)
+  local function add(p, ordinal, x, y, key)
+    local tint, bounds = state.model:onionTint(p, ordinal, key)
+    if not tint then return end
+    x,y = x+bounds.x,y+bounds.y
+    local left, top = math.max(0,x), math.max(0,y)
+    local right, bottom = math.min(artwork.width,x+tint.width), math.min(artwork.height,y+tint.height)
+    if left>=right or top>=bottom then return end
+    if not behind then
+      behind = newRgbImage(artwork.width,artwork.height)
+      behind:clear(0)
+    end
+    behind:drawImage(tint,Point(x,y),opacity,BlendMode.NORMAL)
+  end
+  local function neighbors(p, ordinal, x, y, step)
+    if not ordinal or p.absent or p.length<=1 then return end
+    local prev = step and step[1] or ((ordinal-2) % p.length + 1)
+    local nextOrd = step and step[2] or (ordinal % p.length + 1)
+    if state.onionPrev and prev~=ordinal then add(p,prev,x,y,previousKey) end
+    -- Con dos frames, ambos vecinos son el mismo: no duplicar su opacidad.
+    if state.onionNext and nextOrd~=ordinal and (not state.onionPrev or nextOrd~=prev) then
+      add(p,nextOrd,x,y,nextKey)
+    end
+  end
+  if scene.perspective then
+    if state.onionAngles then
+      local function angle(view, key)
+        if view and view~=scene.perspective and scene.ordinal and scene.ordinal<=view.length then
+          add(view,scene.ordinal,poseX,poseY,key)
+        end
+      end
+      if state.onionPrev then angle(scene.prevView,previousKey) end
+      if state.onionNext and (not state.onionPrev or scene.nextView~=scene.prevView) then
+        angle(scene.nextView,nextKey)
+      end
+    else
+      neighbors(scene.perspective,scene.ordinal,poseX,poseY)
+    end
+  else
+    for i,p in ipairs(scene.perspectives or state.perspectives) do
+      local pos=state.layout.positions[i]
+      if pos then neighbors(p,scene.indices[i],pos.x,pos.y,scene.neighbors and scene.neighbors[i]) end
+    end
+  end
+  if not behind then return end
+  -- Quitar la guia bajo cualquier pixel del personaje, incluso con alfa 1.
+  -- Los reflejos ya pintados quedan debajo y no participan en la mascara.
+  local alpha=app.pixelColor.rgbaA
+  local function protect(p,ordinal,x,y)
+    local current=state.model:get(p,ordinal)
+    if not current then return end
+    local bounds=current:shrinkBounds()
+    local left,top=math.max(bounds.x,-x),math.max(bounds.y,-y)
+    local right=math.min(bounds.x+bounds.width,artwork.width-x)
+    local bottom=math.min(bounds.y+bounds.height,artwork.height-y)
+    if left>=right or top>=bottom then return end
+    for px in current:pixels(Rectangle(left,top,right-left,bottom-top)) do
+      if alpha(px())>0 then behind:drawPixel(x+px.x,y+px.y,0) end
+    end
+  end
+  if scene.perspective then
+    protect(scene.perspective,scene.ordinal,poseX,poseY)
+  else
+    for i,p in ipairs(scene.perspectives or state.perspectives) do
+      local pos=state.layout.positions[i]
+      if pos then protect(p,scene.indices[i],pos.x,pos.y) end
+    end
+  end
+  artwork:drawImage(behind,Point(0,0),255,BlendMode.NORMAL)
+end
+
+function F.sceneImage(scene, useTransparent, previewOnly)
   local artwork
   if scene.perspective then
     -- Conserva el lienzo original y su punto de registro en todas las direcciones.
     local pose = state.model:get(scene.perspective, scene.ordinal)
-    local outW, outH = state.sprite.width, state.sprite.height
-    local ox, oy = 0, 0
+    -- Ampliar solo los bordes que rebasa el arte, igual para todo el ciclo.
+    local model = state.model
+    local ox, oy = math.max(0, -model.x), math.max(0, -model.y)
+    local outW = ox + math.max(state.sprite.width, model.x + model.width)
+    local outH = oy + math.max(state.sprite.height, model.y + model.height)
     local footY = pose and reflectionFootY(state.model, scene.perspective, scene.ordinal, pose.height) or 0
     if state.reflection and pose then
       local extraBottom = math.max(6, math.min(20, math.floor(pose.height * 0.30 + 0.5)))
       local extraSides = math.max(2, math.min(12, math.floor(extraBottom * 0.60 + 0.5)))
       local extraTop = math.max(2, math.min(10, math.floor(extraBottom * 0.45 + 0.5)))
-      ox, oy = extraSides, extraTop
-      outW = state.sprite.width + 2 * extraSides
-      outH = math.max(state.sprite.height + extraTop + extraBottom,
+      ox, oy = ox + extraSides, oy + extraTop
+      outW = outW + 2 * extraSides
+      outH = math.max(outH + extraTop + extraBottom,
         oy + state.model.y + footY + extraBottom)
     end
     local cl, cr, ct, cb = state.crop.l or 0, state.crop.r or 0, state.crop.t or 0, state.crop.b or 0
@@ -1993,10 +2303,16 @@ function F.sceneImage(scene, useTransparent)
         local flipped = flipImageVertical(pose)
         artwork:drawImage(flipped, Point(ox + state.model.x, oy + state.model.y + 2 * footY - pose.height - 1), alpha, BlendMode.NORMAL)
       end
+      if previewOnly and state.onion then F.previewOnion(artwork,scene,ox+model.x,oy+model.y) end
       artwork:drawImage(pose, Point(ox + state.model.x, oy + state.model.y), 255, BlendMode.NORMAL)
     end
   else
-    artwork = Render.composeRing(state.model, scene.perspectives or state.perspectives, scene.indices, state.layout, state.reflection, state.reflectionOpacity)
+    local drawGuides
+    if previewOnly and state.onion then
+      drawGuides=function(layer) F.previewOnion(layer,scene) end
+    end
+    artwork = Render.composeRing(state.model, scene.perspectives or state.perspectives, scene.indices,
+      state.layout, state.reflection, state.reflectionOpacity, drawGuides)
   end
   if useTransparent then return artwork end
   local image = Image(artwork.width, artwork.height, ColorMode.RGB)
@@ -2310,7 +2626,7 @@ function F.togglePlay()
   F.repaint()
 end
 
-function F.defaultWindowBounds(anchor)
+function F.defaultWindowBounds()
   -- app.window devuelve el tamano del editor en las mismas unidades logicas
   -- que Dialog.bounds (el escalado de pantalla lo gestiona Aseprite).
   local ok, windowW, windowH = pcall(function()
@@ -2323,12 +2639,12 @@ function F.defaultWindowBounds(anchor)
   local h=math.max(250,math.min(4000,math.floor(windowH)))
   local w=math.max(330,math.min(4000,math.floor(windowW),math.floor(h*1.05+0.5)))
   local maxX=math.max(0,math.floor(windowW)-w)
-  local x=anchor and math.max(0,math.min(maxX,math.floor(anchor.x))) or math.floor(maxX/2)
-  return Rectangle(x,0,w,h)
+  return Rectangle(math.floor(maxX/2),0,w,h)
 end
 
 function F.switchMode(mode)
   if updating or mode == state.mode then return end
+  F.closeOnionMenu()
   local currentBounds
   if dlg then
     pcall(function() currentBounds = dlg.bounds end)
@@ -2347,7 +2663,6 @@ function F.switchMode(mode)
     F.updateWidgets(false)
     if currentBounds then
       lastBounds = currentBounds
-      modeBounds[mode] = currentBounds
       boundsDirty = 2
       pcall(function() dlg.bounds = currentBounds end)
     end
@@ -2631,6 +2946,42 @@ function F.resetZoom()
   F.repaint()
 end
 
+function F.togglePixelGrid()
+  state.pixelGrid=not state.pixelGrid
+  boundsDirty=2
+  F.repaint()
+end
+
+-- Guias de pantalla: una celda por pixel de origen. El rectangulo completo
+-- mantiene la misma fase al desplazar la vista o recortar pixeles parciales.
+function F.drawPixelGrid(gc, image, rect, visible, sx1, sy1, sx2, sy2)
+  local scaleX,scaleY=rect.width/image.width,rect.height/image.height
+  if math.min(scaleX,scaleY)<2 then return end
+  local bg=state.background
+  local ink=(state.transparent or (bg.red*299+bg.green*587+bg.blue*114)<128000) and 255 or 0
+  -- A escala baja una linea ocupa gran parte de la celda. Suavizar tambien las marcas.
+  local zoom=math.min(scaleX,scaleY)
+  local alpha=math.min(62,math.floor(zoom*8))
+  local accent=math.min(35,math.floor(zoom*4.5))
+  local fine=Color{r=ink,g=ink,b=ink,a=alpha}
+  local major=Color{r=ink,g=ink,b=ink,a=alpha+accent}
+  -- Solo iterar los limites de pixel visibles. Cada octava linea ayuda a contar.
+  for col=math.max(1,sx1),math.min(image.width-1,sx2-1) do
+    local x=rect.x+math.floor(col*scaleX)
+    if x>=visible.x and x<visible.x+visible.width then
+      gc.color=col%8==0 and major or fine
+      gc:fillRect(Rectangle(x,visible.y,1,visible.height))
+    end
+  end
+  for row=math.max(1,sy1),math.min(image.height-1,sy2-1) do
+    local y=rect.y+math.floor(row*scaleY)
+    if y>=visible.y and y<visible.y+visible.height then
+      gc.color=row%8==0 and major or fine
+      gc:fillRect(Rectangle(visible.x,y,visible.width,1))
+    end
+  end
+end
+
 function F.drawPreview(gc, image, width, height)
   if width<=16 or height<=36 then return end
   local stage=Rectangle(8,30,width-16,height-34)
@@ -2669,6 +3020,7 @@ function F.drawPreview(gc, image, width, height)
   gc:fillRect(Rectangle(0,stage.y+stage.height,width,height-(stage.y+stage.height)))
   gc:fillRect(Rectangle(0,stage.y,stage.x,stage.height))
   gc:fillRect(Rectangle(stage.x+stage.width,stage.y,width-stage.x-stage.width,stage.height))
+  if state.pixelGrid then F.drawPixelGrid(gc,image,rect,visible,sx1,sy1,sx2,sy2) end
   gc.color=PAL.line
   gc:strokeRect(visible)
 end
@@ -2736,12 +3088,17 @@ function F.drawToolbar(gc,width)
   local minCx = navX + 28
   local maxCx = rx - ctrlW - 4
   if maxCx < minCx then cx = navX + 4 else cx = math.max(minCx, math.min(maxCx, cx)) end
+  if state.pixelGrid and state.viewScale and state.viewScale<2 then
+    navigation=tr("Px: zoom 2x o mas","Px: zoom 2x or more")
+  end
   drawText(gc,navigation,navX,7,cx-navX-4)
   local x = cx
   F.drawButton(gc,"previous","<",Rectangle(x,4,24,18)); x=x+27
   local playing = (state.mode == MODE_POSE and state.rotationPlaying) or
     (state.mode == MODE_PARALLEL and state.playing)
-  F.drawButton(gc,"play",playing and tr("Pausa", "Pause") or "Play",Rectangle(x,4,53,18),playing)
+  local label = playing and tr("Pausa", "Pause") or "Play"
+  if state.selectionPaused and playing then label = tr("Selec.", "Sel.") end
+  F.drawButton(gc,"play",label,Rectangle(x,4,53,18),playing and not state.selectionPaused)
   x=x+56
   F.drawButton(gc,"next",">",Rectangle(x,4,24,18)); x=x+28
   if state.mode == MODE_POSE then
@@ -2767,7 +3124,18 @@ function F.onPaint(ev)
     F.drawToolbar(gc,width)
     return
   end
-  F.drawPreview(gc,F.sceneImage(scene,true),width,height)
+  -- Los repintados del lienzo pueden repetir la misma escena muchas veces.
+  local model = state.model
+  local onionKey = state.onion and (state.onionOpacity*4 + (state.onionPrev and 1 or 0) + (state.onionNext and 2 or 0)) or 0
+  if state.mode == MODE_POSE and state.onionAngles and state.onion then onionKey=onionKey+512 end
+  if model.lastScene ~= scene or model.lastLayout ~= state.layout or model.lastOnion ~= onionKey
+      or model.lastReflection ~= state.reflection or model.lastOpacity ~= state.reflectionOpacity then
+    model.lastPreview = F.sceneImage(scene,true,true)
+    model.lastOnion = onionKey
+    model.lastScene, model.lastLayout = scene, state.layout
+    model.lastReflection, model.lastOpacity = state.reflection, state.reflectionOpacity
+  end
+  F.drawPreview(gc,model.lastPreview,width,height)
   F.drawToolbar(gc,width)
 end
 
@@ -2903,7 +3271,12 @@ function F.onWheel(ev)
 end
 
 function F.onKeyDown(ev)
-  if ev.code=="ArrowLeft" then F.step(-1)
+  -- La barra vertical cambia de tecla fisica segun la distribucion.
+  local pipe=ev.key=="|" or ((ev.key==nil or ev.key=="") and
+    (ev.code=="Backquote" or ev.code=="Backslash" or ev.code=="IntlBackslash"))
+  if pipe and not ev.metaKey and not (ev.ctrlKey and not ev.altKey) then
+    if (ev.repeatCount or 0)==0 then F.togglePixelGrid() end
+  elseif ev.code=="ArrowLeft" then F.step(-1)
   elseif ev.code=="ArrowRight" then F.step(1)
   elseif ev.code=="ArrowUp" and state.mode==MODE_POSE then F.stepPerspective(-1)
   elseif ev.code=="ArrowDown" and state.mode==MODE_POSE then F.stepPerspective(1)
@@ -2915,13 +3288,40 @@ function F.onKeyDown(ev)
   pcall(function() ev:stopPropagation() end)
 end
 
+-- La seleccion puede cambiar sin modificar pixeles. Mantener separados
+-- el bloqueo temporal del lienzo y la eleccion Play/Pausa de cada modo.
+function F.pauseForSelection(now)
+  local selection = state.sprite and state.sprite.selection
+  local selected = selection and not selection.isEmpty or false
+  if selected ~= state.selectionPaused then
+    state.selectionPaused = selected
+    state.clock = now
+    if not selected and state.dirtyAt then state.dirtyAt = now end
+    F.repaint()
+  end
+  return selected
+end
+
 function F.tick()
   if closing or exporting or not dlg then return end
   F.siteChanged()
   local now=os.clock()
+  -- No recomponer el sprite ni avanzar el reloj durante la transformacion.
+  if F.pauseForSelection(now) then return end
+  if state.model and not state.dirtyAt and now >= (state.nextVisibilityCheck or 0) then
+    state.nextVisibilityCheck = now + 0.2
+    if state.model.visibility ~= Render.visibility(state.sprite) then
+      state.dirtyAt = now
+    end
+  end
   if state.dirtyAt and now>=state.dirtyAt then
     state.dirtyAt=nil
     F.refreshSprites()
+  end
+  -- En animaciones muy grandes evitar leer el lienzo durante la edicion.
+  if state.dirtyAt and state.model and not state.model.complete then
+    state.clock = now
+    return
   end
   local dt=now-state.clock
   state.clock=now
@@ -3017,6 +3417,15 @@ function F.exportGif()
   F.repaint()
 end
 
+function Export.saveSheet(sheet, path)
+  local ok, saved = pcall(function() return sheet:saveAs(path) end)
+  if not ok or not saved then
+    local message = tr("No se pudo guardar el PNG", "Could not save PNG") .. " - " .. path
+    if not ok then message = message .. "\n" .. tostring(saved) end
+    error(message, 0)
+  end
+end
+
 function F.exportSpritesheet()
   if not state.group or not F.spriteAlive(state.sprite) then return end
   local name=(state.group.name or "Animacion"):gsub('[<>:"/\\|?*]','_').."_spritesheet.png"
@@ -3091,7 +3500,7 @@ function F.exportSpritesheet()
     if #rows == 0 or maxCols == 0 then
       error("No hay frames disponibles para exportar.")
     end
-    local model = Render.new(state.sprite, rows)
+    local model = Render.new(state.sprite, rows, false, true)
     local cw, ch = state.sprite.width, state.sprite.height
     local sheet = Image(cw * maxCols, ch * #rows, ColorMode.RGB)
     sheet:clear(0)
@@ -3108,7 +3517,7 @@ function F.exportSpritesheet()
     if scale ~= 1 then
       sheet:resize{width=sheet.width * scale, height=sheet.height * scale, method="nearest"}
     end
-    sheet:saveAs(output)
+    Export.saveSheet(sheet, output)
   end)
   exporting=false
   state.clock=os.clock()
@@ -3123,8 +3532,9 @@ end
 
 function F.finish(capture)
   if closing then return end
-  if capture then F.captureBounds() end
+  F.captureBounds(not capture)
   closing=true
+  F.closeOnionMenu()
   F.closeAnimationMenu()
   F.closeReflectionMenu()
   F.closeRepeatsMenu()
@@ -3137,11 +3547,7 @@ function F.finish(capture)
 end
 
 F.bindSprite(app.activeSprite)
-for _,mode in ipairs({MODE_POSE,MODE_PARALLEL}) do
-  if previousBounds[mode] then modeBounds[mode]=F.defaultWindowBounds(previousBounds[mode]) end
-end
-lastBounds=modeBounds[state.mode] or F.defaultWindowBounds(legacyBounds)
-modeBounds[state.mode]=lastBounds
+if not lastBounds then lastBounds=F.defaultWindowBounds() end
 local options=F.animationOptions()
 
 dlg=Dialog{
@@ -3157,22 +3563,58 @@ dlg=Dialog{
 }
 local headerZones = {}
 dlg:canvas{
-  id="topBar", width=310, height=20, hexpand=true, vexpand=false,
+  id="topBar", width=310, height=20, hexpand=true, vexpand=false, onkeydown=F.onKeyDown,
   onpaint=function(ev)
     local gc = ev.context
     local w, h = gc.width, gc.height
     headerZones = {}
     local gap = 4
     local optW = 74
-    local animW = math.max(80, w - optW - gap)
+    local pxW = 30
+    local animW = math.max(80, w - optW - 68 - pxW - 3*gap)
     local animRect = Rectangle(0, 0, animW, h)
-    local optRect = Rectangle(animW + gap, 0, w - (animW + gap), h)
+    local onionRect = Rectangle(animW + gap, 0, 52, h)
+    local onionDrop = Rectangle(onionRect.x + 52, 0, 16, h)
+    local pxRect = Rectangle(onionDrop.x + onionDrop.width + gap, 0, pxW, h)
+    local optRect = Rectangle(pxRect.x + pxW + gap, 0, optW, h)
+    headerZones.px = pxRect
+    headerZones.onion,headerZones.onionDrop = onionRect,onionDrop
     headerZones.anim = animRect
     headerZones.opt = optRect
     local g = state.group
     F.paintAnimationRow(gc, animRect,
       g and g.label or NO_GROUP, g and g.color or nil, g and g.all == true,
       false, false, true)
+    gc.color = state.onion and PAL.active or PAL.button
+    gc:fillRect(onionRect)
+    gc.color = PAL.line
+    gc:strokeRect(onionRect)
+    local size = gc:measureText("Onion")
+    gc.color = PAL.text
+    gc:fillText("Onion",onionRect.x + math.floor((52-size.width)/2),math.floor((h-size.height)/2))
+    if state.onion then
+      local previousKey,nextKey=F.onionKeys()
+      if state.onionPrev then
+        gc.color=F.onionColor(previousKey)
+        gc:fillRect(Rectangle(onionRect.x+1,h-4,25,3))
+      end
+      if state.onionNext then
+        gc.color=F.onionColor(nextKey)
+        gc:fillRect(Rectangle(onionRect.x+26,h-4,25,3))
+      end
+    end
+    gc.color = onionMenuDlg and PAL.active or PAL.button
+    gc:fillRect(onionDrop)
+    gc.color = PAL.line
+    gc:strokeRect(onionDrop)
+    drawArrow(gc,onionDrop.x+8,math.floor(h/2),onionMenuDlg~=nil)
+    gc.color = state.pixelGrid and PAL.active or PAL.button
+    gc:fillRect(pxRect)
+    gc.color = PAL.line
+    gc:strokeRect(pxRect)
+    local pxSize=gc:measureText("Px")
+    gc.color = PAL.text
+    gc:fillText("Px",pxRect.x+math.floor((pxW-pxSize.width)/2),math.floor((h-pxSize.height)/2))
     -- Boton Opciones con flecha pixel-art
     local optLabel = tr("Opciones", "Options")
     gc.color = state.showOptions and PAL.active or PAL.button
@@ -3185,9 +3627,23 @@ dlg:canvas{
     drawArrow(gc, optRect.x + optRect.width - 9, math.floor(h / 2), state.showOptions)
   end,
   onmouseup=function(ev)
-    if contains(ev.x, ev.y, headerZones.anim) then
+    if contains(ev.x, ev.y, headerZones.px) then
+      F.togglePixelGrid()
+    elseif contains(ev.x, ev.y, headerZones.onion) then
+      F.closeOnionMenu()
+      state.onion=not state.onion
+      if state.onion and not (state.onionPrev or state.onionNext) then
+        state.onionPrev,state.onionNext=true,true
+      end
+      boundsDirty=2
+      F.repaint()
+    elseif contains(ev.x, ev.y, headerZones.onionDrop) then
+      F.openOnionMenu()
+    elseif contains(ev.x, ev.y, headerZones.anim) then
+      F.closeOnionMenu()
       F.openAnimationMenu()
     elseif contains(ev.x, ev.y, headerZones.opt) then
+      F.closeOnionMenu()
       F.closeAnimationMenu()
   F.closeReflectionMenu()
   F.closeRepeatsMenu()
@@ -3533,17 +3989,24 @@ dlg:canvas{
 pcall(function() siteListener=app.events:on("sitechange",F.siteChanged) end)
 _G.__COMPARADOR_PERSPECTIVAS_DLG=dlg
 _G.__COMPARADOR_PERSPECTIVAS_SAVE=function() F.finish(true) end
-if lastBounds then
-  dlg:show{wait=false,autoscrollbars=false,bounds=lastBounds}
-  pcall(function() dlg.bounds=lastBounds end)
-else
-  dlg:show{wait=false,autoscrollbars=false}
+-- Las coordenadas son relativas al editor. Un monitor conectado puede quedar
+-- completamente fuera de el. Un relayout aqui puede recentrar la ventana.
+local hasPrefs,singleWindow=pcall(function() return app.preferences.experimental.multiple_windows==false end)
+if recoverWindow or (hasPrefs and singleWindow) then
+  local w,h=app.window.width,app.window.height
+  local b=lastBounds
+  if w>0 and h>0 and (b.x<0 or b.y<0 or b.x+b.width>w or b.y+b.height>h) then
+    lastBounds=Rectangle(math.max(0,(w-b.width)//2),math.max(0,(h-b.height)//2),b.width,b.height)
+    boundsDirty=2
+  end
 end
-
+dlg:show{wait=false,autoscrollbars=false,bounds=lastBounds}
+pcall(function() dlg.bounds=lastBounds end)
+readyBounds=true
+F.captureBounds()
 playbackTimer=Timer{interval=0.016,ontick=F.tick}
 boundsTimer=Timer{interval=0.15,ontick=function()
   if closing or not dlg then return end
-  readyBounds=true
   if not F.captureBounds() and boundsDirty>0 then
     boundsDirty=boundsDirty-1
     if boundsDirty==0 then F.savePrefs() end
